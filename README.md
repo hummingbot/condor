@@ -284,6 +284,11 @@ OPENROUTER_API_KEY=sk-or-...             # Optional, unlocks the OpenRouter LLM 
 WEB_HOST=0.0.0.0                         # Optional. Overrides the dashboard bind
                                          # address. Local mode binds 127.0.0.1;
                                          # read the Local mode warning first.
+WEB_URL=https://dashboard.example.com    # Optional. The address in /web links.
+WEB_PORT=8088                            # Optional. Where Condor listens. Wins
+                                         # over the port in WEB_URL, so a reverse
+                                         # proxy can own the public host and
+                                         # forward to this port.
 ```
 
 > **OpenRouter:** Add `OPENROUTER_API_KEY` to `.env`, then in `/agent → Change LLM`

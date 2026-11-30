@@ -43,18 +43,65 @@ TELEGRAM_TOKEN = os.environ.get("TELEGRAM_TOKEN")
 
 OPENAI_API_KEY = os.environ.get("OPENAI_API_KEY")
 
-# Single WEB_URL param: full URL including port if needed (e.g. http://myserver.com:8088)
-# Falls back to WEB_PORT for backward compat, then default 8088
-_web_url_raw = os.environ.get("WEB_URL", "").strip()
-_web_port_raw = os.environ.get("WEB_PORT", "").strip()
 
-if _web_url_raw:
-    WEB_URL = _web_url_raw.rstrip("/")
-    _parsed = urlparse(WEB_URL)
-    WEB_PORT = _parsed.port or (443 if _parsed.scheme == "https" else 80)
-else:
-    WEB_PORT = int(_web_port_raw) if _web_port_raw else 8088
-    WEB_URL = f"http://localhost:{WEB_PORT}"
+def _parse_web_port(raw: str) -> int:
+    """``WEB_PORT`` as a number, or a :class:`ConfigError` naming the value.
+
+    This runs at import time, so it cannot return ``None`` the way
+    :func:`resolve_admin_id` does and leave the refusal to ``check_startup_config``:
+    a junk port would otherwise be silently replaced by 8088 and the operator
+    would find the dashboard on a port they never asked for. Loud here, at
+    boot, with the offending value in the message.
+    """
+    try:
+        port = int(raw)
+    except ValueError:
+        raise ConfigError(
+            f"WEB_PORT must be a port number, got {raw!r}. Unset it to use the "
+            "port in WEB_URL, or remove both to use 8088."
+        ) from None
+    if not 1 <= port <= 65535:
+        raise ConfigError(f"WEB_PORT must be between 1 and 65535, got {port}.")
+    return port
+
+
+def resolve_web_url_and_port(env=None) -> tuple[str, int]:
+    """The address Condor advertises in ``/web`` links, and the port it binds.
+
+    Two different questions, and conflating them made a TLS-terminating reverse
+    proxy impossible. The port used to be *derived* from ``WEB_URL``: setting
+    ``WEB_URL=https://dashboard.example.com`` implied 443, so Condor tried to
+    bind the port the proxy already owned -- as an unprivileged process, which
+    cannot have it -- and the only configuration a proxy left working was the
+    unencrypted ``WEB_URL=http://<server-ip>:<port>``.
+
+    An explicit ``WEB_PORT`` now wins over the URL's port, so the two halves of
+    a proxied install can be stated separately::
+
+        WEB_HOST=127.0.0.1                    # bind: loopback, behind nginx
+        WEB_PORT=8088                         # listen here
+        WEB_URL=https://dashboard.example.com # advertise this in /web links
+
+    ``WEB_URL`` still supplies the port when ``WEB_PORT`` is unset, which keeps
+    every existing install -- including the default ``http://localhost:8088``
+    -- behaving exactly as before.
+    """
+    env = os.environ if env is None else env
+    url_raw = (env.get("WEB_URL") or "").strip()
+    port_raw = (env.get("WEB_PORT") or "").strip()
+
+    if not url_raw:
+        port = _parse_web_port(port_raw) if port_raw else 8088
+        return f"http://localhost:{port}", port
+
+    url = url_raw.rstrip("/")
+    if port_raw:
+        return url, _parse_web_port(port_raw)
+    parsed = urlparse(url)
+    return url, parsed.port or (443 if parsed.scheme == "https" else 80)
+
+
+WEB_URL, WEB_PORT = resolve_web_url_and_port()
 
 # ── Telemetry (FEAT-023) ──
 # An operator override, in both directions. An unset value means "no override",
