@@ -41,6 +41,7 @@ from utils.config import (
     resolve_local_user_id,
     resolve_mode,
     resolve_web_host,
+    resolve_web_url_and_port,
 )
 
 LOCAL_ID = 1
@@ -143,6 +144,73 @@ def test_web_host_is_the_explicit_opt_out(mode):
 
     env["WEB_HOST"] = "10.0.0.5"
     assert resolve_web_host(env) == "10.0.0.5"
+
+
+# ── Advertised URL vs bind port ──
+#
+# These are two questions: what ``/web`` prints, and what uvicorn binds. They
+# used to have one answer -- the port was derived from WEB_URL -- which made a
+# TLS-terminating reverse proxy impossible: WEB_URL=https://host implied 443,
+# the port the proxy already owns, so the only proxied install that worked was
+# the unencrypted ``http://<server-ip>:<port>``. An explicit WEB_PORT now wins.
+
+
+def test_unset_url_defaults_to_localhost_on_the_default_port():
+    """The no-configuration case is unchanged: localhost:8088, advertised and bound."""
+    assert resolve_web_url_and_port({}) == ("http://localhost:8088", 8088)
+
+
+def test_web_port_sets_both_when_web_url_is_unset():
+    """Backward compatible: WEB_PORT alone still names the host and the port."""
+    assert resolve_web_url_and_port({"WEB_PORT": "9000"}) == (
+        "http://localhost:9000",
+        9000,
+    )
+
+
+def test_url_supplies_the_port_when_web_port_is_unset():
+    """The old derivation is the fallback, so existing installs do not move."""
+    assert resolve_web_url_and_port({"WEB_URL": "http://myserver.com:8088"}) == (
+        "http://myserver.com:8088",
+        8088,
+    )
+    # No port in the URL: the scheme's default, as documented.
+    assert resolve_web_url_and_port({"WEB_URL": "https://d.example.com"}) == (
+        "https://d.example.com",
+        443,
+    )
+
+
+def test_explicit_web_port_outranks_the_url_port():
+    """THE FIX: bind here, advertise there. This is the reverse-proxy install."""
+    env = {
+        "WEB_HOST": "127.0.0.1",
+        "WEB_PORT": "8088",
+        "WEB_URL": "https://dashboard.example.com",
+    }
+
+    url, port = resolve_web_url_and_port(env)
+
+    assert url == "https://dashboard.example.com"
+    assert port == 8088
+    # And the bind address is the operator's, not derived from the URL.
+    assert resolve_web_host(env) == "127.0.0.1"
+    # A port in WEB_URL does not leak into the bind either.
+    env["WEB_URL"] = "https://dashboard.example.com:443"
+    assert resolve_web_url_and_port(env) == ("https://dashboard.example.com:443", 8088)
+
+
+def test_trailing_slash_is_stripped_from_the_advertised_url():
+    """``/web`` builds ``{WEB_URL}/login``, so a double slash would break it."""
+    url, _ = resolve_web_url_and_port({"WEB_URL": "https://d.example.com/"})
+    assert url == "https://d.example.com"
+
+
+@pytest.mark.parametrize("raw", ["eighty", "0", "-1", "70000", "8088.5"])
+def test_a_junk_web_port_refuses_to_start(raw):
+    """Loud at boot, not silently 8088: the operator must see which value failed."""
+    with pytest.raises(ConfigError):
+        resolve_web_url_and_port({"WEB_PORT": raw})
 
 
 # ── Bind address under Tailscale ──
