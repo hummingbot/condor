@@ -4550,6 +4550,13 @@ export const api = {
       { method: "POST" },
     ),
 
+  /** Ask a running loop to tick before its schedule; the engine's limits still apply. */
+  tickNow: (slug: string, sslug: string) =>
+    apiFetch<{ results: Record<string, string> }>(
+      `/api/v1/agents/${encodeURIComponent(slug)}/strategies/${encodeURIComponent(sslug)}/tick-now`,
+      { method: "POST" },
+    ),
+
   /**
    * Whether this strategy's loop comes back after Condor restarts.
    *

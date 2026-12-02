@@ -323,6 +323,17 @@ export function StartSessionDialog({
 
 // ── Agent Controls ──
 
+/** One line for what a Tick now did: the engine answers per running instance. */
+function describeTickNow(results: Record<string, string>): string {
+  const answers = Object.values(results);
+  if (answers.length === 0) return "";
+  if (answers.every((a) => a === "accepted")) return "Tick requested: it starts as soon as the limits allow.";
+  if (answers.includes("paused")) return "Paused: resume first.";
+  if (answers.includes("disabled")) return "Early ticks are off for this loop.";
+  if (answers.includes("single_tick")) return "Single-tick runs can't tick again.";
+  return "Not running.";
+}
+
 export function AgentControls({ slug, sslug, status, defaultContext, agentConfig }: { slug: string; sslug: string; status: string; defaultContext: string; agentConfig: Record<string, unknown> }) {
   const queryClient = useQueryClient();
   const [showStartDialog, setShowStartDialog] = useState(false);
@@ -343,9 +354,15 @@ export function AgentControls({ slug, sslug, status, defaultContext, agentConfig
     mutationFn: () => api.resumeStrategy(slug, sslug),
     onSuccess: () => invalidateLifecycle(queryClient, slug, sslug),
   });
+  const tickNowMut = useMutation({
+    mutationFn: () => api.tickNow(slug, sslug),
+    onSuccess: () => invalidateLifecycle(queryClient, slug, sslug),
+  });
 
-  const loading = stopMut.isPending || pauseMut.isPending || resumeMut.isPending;
-  const controlError = stopMut.error || pauseMut.error || resumeMut.error;
+  const loading =
+    stopMut.isPending || pauseMut.isPending || resumeMut.isPending || tickNowMut.isPending;
+  const controlError = stopMut.error || pauseMut.error || resumeMut.error || tickNowMut.error;
+  const tickNowNote = tickNowMut.data ? describeTickNow(tickNowMut.data.results) : "";
 
   const stopControls = confirmStop ? (
     <div className="flex items-center gap-1.5">
@@ -388,6 +405,14 @@ export function AgentControls({ slug, sslug, status, defaultContext, agentConfig
             >
               <Pause className="h-3.5 w-3.5" /> Pause
             </button>
+            <button
+              onClick={() => tickNowMut.mutate()}
+              disabled={loading}
+              title="Run the next tick now (at most one per minute, a few per hour)"
+              className="flex items-center gap-1.5 rounded-lg border border-sky-500/30 bg-sky-500/10 px-3 py-1.5 text-xs font-semibold text-sky-400 transition-all hover:bg-sky-500/20 disabled:opacity-40"
+            >
+              <Zap className="h-3.5 w-3.5" /> {tickNowMut.isPending ? "Requesting..." : "Tick now"}
+            </button>
             {stopControls}
           </>
         ) : status === "paused" ? (
@@ -411,6 +436,9 @@ export function AgentControls({ slug, sslug, status, defaultContext, agentConfig
         )}
         {controlError && (
           <p className="text-xs text-red-400">{controlError.message}</p>
+        )}
+        {!controlError && tickNowNote && status === "running" && (
+          <p className="text-xs text-[var(--color-text-muted)]">{tickNowNote}</p>
         )}
       </div>
 
