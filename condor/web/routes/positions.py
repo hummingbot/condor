@@ -3,9 +3,11 @@ from __future__ import annotations
 import asyncio
 import logging
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 
 from condor.fetchers.market_data import fetch_current_price
+from condor.fetchers.positions import fetch_positions
+from condor.web.routes._errors import server_client, upstream_error
 from condor.server_data_service import ServerDataType, get_server_data_service
 from condor.web.auth import require_server_access
 from condor.web.models import WebUser
@@ -14,6 +16,33 @@ from config_manager import get_config_manager
 logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["positions"])
+
+
+@router.get("/servers/{name}/venue-positions")
+async def get_venue_positions(
+    name: str,
+    connector: str = Query(""),
+    user: WebUser = Depends(require_server_access),
+):
+    """Open positions as the exchange reports them.
+
+    Distinct from ``/positions``, which reads the controller's own
+    ``positions_summary``. That summary can be a zero row while the account
+    still holds the fills. Liquidation price and mark travel with this one.
+    """
+    cm = get_config_manager()
+    client = await server_client(cm, name)
+    try:
+        rows = await fetch_positions(
+            client,
+            connector_name=connector or None,
+            strict=True,
+        )
+    except Exception as exc:
+        raise upstream_error("Failed to fetch venue positions", exc)
+    if connector:
+        rows = [row for row in rows if row.get("connector_name") == connector]
+    return {"positions": rows}
 
 
 def _normalize_position(pos: dict, source: str, source_name: str) -> dict:

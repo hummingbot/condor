@@ -8,7 +8,7 @@
  * pure over a leaf set and a converter — it is the half worth testing.
  */
 
-import type { PerfLeaf } from "@/lib/perf-tree";
+import { isHeldPosition, type PerfLeaf } from "@/lib/perf-tree";
 
 /** The keys the table has its own column for; anything else is an extra. */
 export const POSITION_PRIMARY_KEYS = new Set([
@@ -95,6 +95,7 @@ export function buildPositionRows(leaves: PerfLeaf[], cv: QuoteConvert): Positio
   const rows: PositionRow[] = [];
   for (const leaf of leaves) {
     leaf.positions.forEach((pos, i) => {
+      if (!isHeldPosition(pos)) return;
       const pair = String(pos.trading_pair || leaf.pair || "");
       rows.push({
         id: `${leaf.id}#${i}`,

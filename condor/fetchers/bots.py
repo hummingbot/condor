@@ -166,6 +166,9 @@ def build_bots_page(
                 positions = _pick_value(live_perf, db_perf, "positions_summary", [])
                 if not isinstance(positions, list):
                     positions = []
+                custom_info = ctrl_info.get("custom_info", {})
+                if not isinstance(custom_info, dict):
+                    custom_info = {}
 
                 # Primary: config dict (correct keys)
                 connector = ctrl_config.get("connector_name", "")
@@ -215,6 +218,7 @@ def build_bots_page(
                         "positions_summary": positions,
                         "deployed_at": bot_runs.get(bot_name),
                         "config": ctrl_config,
+                        "custom_info": custom_info,
                     }
                 )
 

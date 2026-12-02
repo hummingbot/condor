@@ -1254,6 +1254,15 @@ describe("foldLeaves", () => {
     expect(foldLeaves(two, identity, NOW).returnPct).toBeUndefined();
   });
 
+  it("does not count a zero-amount summary row as a position", () => {
+    const flat = leafFromController(
+      controller({
+        positions_summary: [{ trading_pair: "BTC-USDC", side: "BUY", amount: 0 }],
+      }),
+    );
+    expect(foldLeaves([flat], identity, NOW).positions).toBe(0);
+  });
+
   it("sums capital and counts open positions and bots", () => {
     const leaves: PerfLeaf[] = [
       leafFromController(controller({ bot_name: "alpha" })),
