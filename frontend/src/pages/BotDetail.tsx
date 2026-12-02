@@ -123,7 +123,7 @@ export function BotDetail() {
         </span>
       </div>
 
-      <BotOpenOrders server={server} botName={bot.name} />
+      <BotOpenOrders server={server} botName={id} />
 
       <div className="grid gap-6 lg:grid-cols-2">
         {/* Config */}
