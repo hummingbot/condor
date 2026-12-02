@@ -12,6 +12,7 @@ import {
 import { useCallback, useMemo, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 
+import { BotOpenOrders } from "@/components/bots/BotOpenOrders";
 import { CodeEditor } from "@/components/editor/CodeEditor";
 import { FallbackSpinner } from "@/components/ui/FallbackSpinner";
 import { useServer } from "@/hooks/useServer";
@@ -121,6 +122,8 @@ export function BotDetail() {
           {bot.status}
         </span>
       </div>
+
+      <BotOpenOrders server={server} botName={bot.name} />
 
       <div className="grid gap-6 lg:grid-cols-2">
         {/* Config */}

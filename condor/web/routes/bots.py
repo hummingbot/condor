@@ -21,6 +21,7 @@ from condor.web.models import (
     AvailableControllersResponse,
     BotDetailResponse,
     BotInfo,
+    BotOrdersResponse,
     BotsPageResponse,
     ControllerActionRequest,
     ControllerConfigDetail,
@@ -339,6 +340,28 @@ async def get_bot(
 
     bot = _parse_bot(data)
     return BotDetailResponse(bot=bot, config=config, performance=flat_perf)
+
+
+@router.get("/servers/{name}/bots/{bot_id}/orders", response_model=BotOrdersResponse)
+async def get_bot_orders(
+    name: str, bot_id: str, user: WebUser = Depends(require_server_access)
+):
+    """Resting orders from the bot container's sqlite.
+
+    ``/trading/orders/active`` only sees orders this API process placed itself.
+    """
+    cm = get_config_manager()
+    client = await server_client(cm, name)
+    try:
+        result = await client.bot_orchestration._get(
+            f"/bot-orchestration/{bot_id}/orders"
+        )
+    except Exception as e:
+        logger.exception("Failed to fetch orders for bot '%s' on '%s'", bot_id, name)
+        raise upstream_error("Failed to fetch bot orders", e)
+    if not isinstance(result, dict):
+        raise HTTPException(status_code=502, detail="Failed to fetch bot orders")
+    return BotOrdersResponse(**result)
 
 
 @router.get(

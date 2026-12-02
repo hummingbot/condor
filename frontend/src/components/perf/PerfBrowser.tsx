@@ -30,6 +30,7 @@ import {
   buildSignalGroups,
   flaggedCount,
 } from "@/components/bots/fleet-diagnostics";
+import { BotOpenOrders } from "@/components/bots/BotOpenOrders";
 import { LogsSection } from "@/components/bots/LogsSection";
 import { PnlEvolutionChart } from "@/components/bots/PnlEvolutionChart";
 import { ExecutorChart } from "@/components/charts/ExecutorChart";
@@ -3430,6 +3431,7 @@ export function PerfBrowser({
                 sized from, so the two can't drift apart. `overflow-hidden` is the
                 belt to that braces: if a pane ever is squeezed below its floor,
                 it clips itself instead of covering its neighbour. */}
+            {activeBot && <BotOpenOrders server={server} botName={activeBot.bot_name} />}
             <div
               ref={chartRef}
               className={`relative flex-1 overflow-hidden ${hideEmptyFigures ? "hidden" : ""}`}

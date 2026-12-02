@@ -745,6 +745,29 @@ export interface BotDetail {
   performance: Record<string, unknown>;
 }
 
+/** One order from a bot container's own database. Amount and price are real units. */
+export interface BotOrderRow {
+  client_order_id: string;
+  connector_name: string;
+  trading_pair: string;
+  order_type: string;
+  side: string;
+  amount: number;
+  price: number;
+  leverage: number;
+  status: string;
+  exchange_order_id: string | null;
+  position: string | null;
+  creation_timestamp: number;
+  open: boolean;
+}
+
+export interface BotOrdersResponse {
+  bot_name: string;
+  database_present: boolean;
+  open_orders: BotOrderRow[];
+}
+
 export interface ControllerInfo {
   controller_name: string;
   /** The coarse bucket upstream sorts every controller into, when the specific
@@ -3377,6 +3400,11 @@ export const api = {
   getBot: (server: string, botId: string) =>
     apiFetch<BotDetail>(
       `/api/v1/servers/${encodeURIComponent(server)}/bots/${encodeURIComponent(botId)}`,
+    ),
+
+  getBotOrders: (server: string, botId: string) =>
+    apiFetch<BotOrdersResponse>(
+      `/api/v1/servers/${encodeURIComponent(server)}/bots/${encodeURIComponent(botId)}/orders`,
     ),
 
   getAvailableConfigs: (server: string) =>

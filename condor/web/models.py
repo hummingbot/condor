@@ -117,6 +117,30 @@ class BotDetailResponse(BaseModel):
     performance: dict[str, Any] = {}
 
 
+class BotOrderRow(BaseModel):
+    """One row from a bot container's sqlite, with amount and price already unscaled."""
+
+    client_order_id: str
+    connector_name: str = ""
+    trading_pair: str = ""
+    order_type: str = ""
+    side: str = ""
+    amount: float = 0.0
+    price: float = 0.0
+    leverage: int = 1
+    status: str = ""
+    exchange_order_id: Optional[str] = None
+    position: Optional[str] = None
+    creation_timestamp: int = 0
+    open: bool = False
+
+
+class BotOrdersResponse(BaseModel):
+    bot_name: str
+    database_present: bool = False
+    open_orders: list[BotOrderRow] = []
+
+
 class BotSummary(BaseModel):
     bot_name: str
     status: str = "unknown"
