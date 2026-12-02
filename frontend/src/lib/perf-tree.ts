@@ -1324,6 +1324,20 @@ export type ConvertQuote = ((value: number, pair: string) => number) & {
 };
 
 /**
+ * A `positions_summary` row that is actually holding something.
+ *
+ * A controller can publish a zero-amount placeholder (side set, size 0). That
+ * is not a position: counting it made a flat inventory read as "1 position"
+ * and drew a row of zeroes. A row that simply doesn't say an amount is kept,
+ * because older fixtures and some summaries never carried the field.
+ */
+export function isHeldPosition(pos: Record<string, unknown>): boolean {
+  if (pos.amount === undefined || pos.amount === null || pos.amount === "") return true;
+  const amount = Number(pos.amount);
+  return !Number.isNaN(amount) && amount !== 0;
+}
+
+/**
  * `ControllerBrowser`'s `totals`, `scopeFacts` and `closeTypeCounts` in one
  * pass, generalised over the leaf type — plus the two figures the executors
  * page had and the browser did not: fees and win rate.
@@ -1370,7 +1384,7 @@ export function foldLeaves(leaves: PerfLeaf[], cv: ConvertQuote, now: number): P
     volume += cv(leaf.volume, pair);
     fees += cv(leaf.fees, pair);
     if (leaf.capital > 0) capital += cv(leaf.capital, pair);
-    positions += leaf.positions.length;
+    positions += leaf.positions.filter(isHeldPosition).length;
     bots.add(leaf.bot);
 
     if (leaf.running) {

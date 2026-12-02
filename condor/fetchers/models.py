@@ -45,6 +45,10 @@ class ControllerInfo(BaseModel):
     positions_summary: list[dict[str, Any]] = []
     deployed_at: Optional[str] = None
     config: dict[str, Any] = {}
+    #: What the controller itself publishes next to its performance report:
+    #: reference price, inventory fraction, skew. Empty when the controller
+    #: has nothing to say. Not a snapshot field — those drop this on purpose.
+    custom_info: dict[str, Any] = {}
 
 
 class BotRunInfo(BaseModel):

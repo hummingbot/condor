@@ -745,6 +745,44 @@ export interface BotDetail {
   performance: Record<string, unknown>;
 }
 
+/** One order from a bot container's own database. Amount and price are real units. */
+export interface BotOrderRow {
+  client_order_id: string;
+  connector_name: string;
+  trading_pair: string;
+  order_type: string;
+  side: string;
+  amount: number;
+  price: number;
+  leverage: number;
+  status: string;
+  exchange_order_id: string | null;
+  position: string | null;
+  creation_timestamp: number;
+  open: boolean;
+}
+
+export interface BotOrdersResponse {
+  bot_name: string;
+  database_present: boolean;
+  open_orders: BotOrderRow[];
+}
+
+/** One open position as the exchange reports it, not as a controller summarized it. */
+export interface VenuePosition {
+  account_name: string;
+  connector_name: string;
+  trading_pair: string;
+  side: string;
+  amount: number;
+  entry_price: number | null;
+  unrealized_pnl: number | null;
+  leverage: number | null;
+  liquidation_price?: number | null;
+  mark_price?: number | null;
+  margin_type?: string | null;
+}
+
 export interface ControllerInfo {
   controller_name: string;
   /** The coarse bucket upstream sorts every controller into, when the specific
@@ -764,6 +802,8 @@ export interface ControllerInfo {
   positions_summary: Record<string, unknown>[];
   deployed_at: string | null;
   config: Record<string, unknown>;
+  /** Controller-published state: reference price, inventory fraction, skew. */
+  custom_info?: Record<string, unknown>;
 }
 
 export interface BotLogEntry {
@@ -3377,6 +3417,18 @@ export const api = {
   getBot: (server: string, botId: string) =>
     apiFetch<BotDetail>(
       `/api/v1/servers/${encodeURIComponent(server)}/bots/${encodeURIComponent(botId)}`,
+    ),
+
+  getBotOrders: (server: string, botId: string) =>
+    apiFetch<BotOrdersResponse>(
+      `/api/v1/servers/${encodeURIComponent(server)}/bots/${encodeURIComponent(botId)}/orders`,
+    ),
+
+  getVenuePositions: (server: string, connector = "") =>
+    apiFetch<{ positions: VenuePosition[] }>(
+      `/api/v1/servers/${encodeURIComponent(server)}/venue-positions${
+        connector ? `?connector=${encodeURIComponent(connector)}` : ""
+      }`,
     ),
 
   getAvailableConfigs: (server: string) =>

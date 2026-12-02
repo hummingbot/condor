@@ -30,6 +30,7 @@ import {
   buildSignalGroups,
   flaggedCount,
 } from "@/components/bots/fleet-diagnostics";
+import { PositionKpis, StrategyBook } from "@/components/bots/StrategyBook";
 import { LogsSection } from "@/components/bots/LogsSection";
 import { PnlEvolutionChart } from "@/components/bots/PnlEvolutionChart";
 import { ExecutorChart } from "@/components/charts/ExecutorChart";
@@ -3302,6 +3303,9 @@ export function PerfBrowser({
                       : `${totals.positions} position${totals.positions !== 1 ? "s" : ""}`
                   }
                 />
+                {/* A live strategy's exchange position. Absent on every other
+                    scope, so the fleet strip stays the fixed eight tiles. */}
+                {liveCtrl && <PositionKpis server={server} controller={liveCtrl} />}
                 {/* Win rate is only meaningful over what has *closed*, so the
                     count beside it is the denominator rather than decoration:
                     a fold of live controllers has closed nothing and says so,
@@ -3430,6 +3434,19 @@ export function PerfBrowser({
                 sized from, so the two can't drift apart. `overflow-hidden` is the
                 belt to that braces: if a pane ever is squeezed below its floor,
                 it clips itself instead of covering its neighbour. */}
+            {liveCtrl && (
+              <StrategyBook
+                server={server}
+                controller={liveCtrl}
+                sharedPair={controllers.some(
+                  (peer) =>
+                    peer.bot_name === liveCtrl.bot_name &&
+                    peer.controller_id !== liveCtrl.controller_id &&
+                    peer.connector === liveCtrl.connector &&
+                    peer.trading_pair === liveCtrl.trading_pair,
+                )}
+              />
+            )}
             <div
               ref={chartRef}
               className={`relative flex-1 overflow-hidden ${hideEmptyFigures ? "hidden" : ""}`}
