@@ -38,6 +38,7 @@ from . import actions as actions_mod
 from .agent import Agent
 from .agent_run import FAILED_STOP_REASONS
 from .config import is_experiment_mode
+from .early_tick import EarlyTickLimiter
 from .journal import JournalManager, next_experiment_number, next_session_number
 from .prompts import build_tick_prompt
 from .providers import ProviderRegistry
@@ -139,6 +140,49 @@ def get_engine(agent_id: str) -> TickEngine | None:
 
 def get_all_engines() -> dict[str, "TickEngine"]:
     return _supervisor().all()
+
+
+#: Wake reasons kept for one tick; the oldest are dropped beyond this.
+MAX_WAKE_REASONS = 20
+#: Longest single wake reason kept, in characters.
+MAX_WAKE_REASON_CHARS = 300
+
+
+def request_early_tick_for(
+    agent_slug: str, strategy_slug: str | None, reason: str
+) -> dict[str, str]:
+    """Ask every running engine of an Agent (or of one of its loops) to tick early.
+
+    For callers that know the loop but not the run, such as a news alarm. Returns
+    ``{agent_id: result}`` with each engine's :meth:`TickEngine.request_early_tick`
+    answer; empty when nothing of that Agent is registered. Must be called on the
+    event loop's thread.
+    """
+    results: dict[str, str] = {}
+    for agent_id, engine in get_all_engines().items():
+        if engine.agent.slug != agent_slug:
+            continue
+        if strategy_slug is not None and engine.strategy.slug != strategy_slug:
+            continue
+        results[agent_id] = engine.request_early_tick(reason)
+    return results
+
+
+def _early_tick_info(engine: Any) -> dict[str, Any]:
+    """The early-tick fields of ``TickEngine.get_info``, safe on a stand-in engine.
+
+    Module-level, not a method: ``get_info`` is also called over stub ``self``
+    objects that carry only the fields it reads.
+    """
+    limiter = getattr(engine, "_early_limiter", None)
+    return {
+        "early_ticks_last_hour": (
+            limiter.used_last_hour(time.time()) if limiter is not None else 0
+        ),
+        "max_early_ticks_per_hour": limiter.max_per_hour if limiter is not None else 0,
+        "last_wake_reason": getattr(engine, "_last_wake_reason", ""),
+        "last_tick_trigger": getattr(engine, "_tick_trigger", "schedule"),
+    }
 
 
 @dataclass
@@ -293,6 +337,19 @@ class TickEngine:
     # stopped yet from one whose report could not be built -- the latter is a
     # report carrying an ``error``, never an absent one.
     _closeout: "CloseoutReport | None" = field(default=None, init=False, repr=False)
+    # The early-tick bell (implementation 01): rung by ``request_early_tick``,
+    # waited on between ticks instead of a plain sleep.
+    _wake: asyncio.Event = field(default_factory=asyncio.Event, init=False, repr=False)
+    # Reasons rung since the last prompt was built, oldest first.
+    _wake_reasons: list[str] = field(default_factory=list, init=False, repr=False)
+    # The reasons the current tick's prompt showed, for its journal line.
+    _tick_wake_reasons: list[str] = field(default_factory=list, init=False, repr=False)
+    _early_limiter: EarlyTickLimiter = field(
+        default_factory=EarlyTickLimiter, init=False, repr=False
+    )
+    # Why the current tick started: "schedule" or "early".
+    _tick_trigger: str = field(default="schedule", init=False, repr=False)
+    _last_wake_reason: str = field(default="", init=False, repr=False)
 
     def __post_init__(self):
         # The journal/sessions/learnings hang off the *strategy* dir (one level
@@ -406,6 +463,7 @@ class TickEngine:
             risk_limits, quote_asset=self.config.get("quote_asset", "")
         )
         self.provider_registry = ProviderRegistry()
+        self._early_limiter = EarlyTickLimiter.from_config(self.config)
 
         # Scratch KV for cheap facts this strategy carries across ticks (a
         # cursor, a cooldown deadline). Keyed on (agent, strategy) rather than
@@ -803,6 +861,76 @@ class TickEngine:
         self._paused = False
         _supervisor().record(self, LoopState.RUNNING)
 
+    def request_early_tick(self, reason: str) -> str:
+        """Ring the bell: tick before the schedule, as soon as the limits allow.
+
+        Must be called on the event loop's thread. The reason is shown to the
+        model at the top of the next tick it reaches (``[WOKEN EARLY]``, or
+        ``[ALERTS SINCE LAST TICK]`` when the limits made it wait for the
+        regular tick), so a ring is never lost, only deferred.
+
+        Returns ``"accepted"``, or why the ring was ignored: ``"stopped"`` (not
+        running, or shutting down), ``"single_tick"`` (dry run / run once),
+        ``"paused"``, ``"disabled"`` (``max_early_ticks_per_hour`` is 0).
+        "accepted" says nothing about *when*: the minimum gap and the hourly cap
+        are applied by :meth:`_sleep_until_next_tick`.
+        """
+        if not self._running or self._shutting_down or self._finished:
+            return "stopped"
+        if self.is_experiment:
+            return "single_tick"
+        if self._paused:
+            return "paused"
+        if not self._early_limiter.enabled:
+            return "disabled"
+        text = " ".join(str(reason or "").split())[:MAX_WAKE_REASON_CHARS]
+        text = text or "no reason given"
+        stamp = datetime.now(timezone.utc).strftime("%H:%M UTC")
+        self._wake_reasons.append(f"{stamp} {text}")
+        del self._wake_reasons[:-MAX_WAKE_REASONS]
+        self._last_wake_reason = text
+        self._wake.set()
+        log.info("TickEngine %s: early tick requested: %s", self.agent_id, text)
+        return "accepted"
+
+    async def _sleep_until_next_tick(self, freq: float) -> None:
+        """Sleep until the next tick: the schedule, or an earlier allowed ring.
+
+        Replaces the plain ``asyncio.sleep(freq)``. A ring that arrived while a
+        tick was running left the bell set, so the wait returns at once and the
+        minimum gap decides when the next tick starts. A ring refused by the
+        hourly cap, or that the gap would push past the regular tick, keeps its
+        reason for the regular tick. Cancellation (a stop) propagates as before.
+        """
+        self._tick_trigger = "schedule"
+        deadline = time.monotonic() + freq
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return
+            try:
+                async with asyncio.timeout(remaining):
+                    await self._wake.wait()
+            except TimeoutError:
+                return
+            self._wake.clear()
+            if self._paused or not self._running or self._shutting_down:
+                continue
+            now = time.time()
+            allowed = self._early_limiter.earliest_allowed(now, self._last_tick_at)
+            if allowed is None:
+                continue
+            delay = allowed - now
+            if delay >= deadline - time.monotonic():
+                continue
+            if delay > 0:
+                await asyncio.sleep(delay)
+                if self._paused or not self._running or self._shutting_down:
+                    continue
+            self._early_limiter.record_early_start(time.time())
+            self._tick_trigger = "early"
+            return
+
     @property
     def is_running(self) -> bool:
         return self._running and self._task is not None and not self._task.done()
@@ -960,7 +1088,7 @@ class TickEngine:
                     return
 
             try:
-                await asyncio.sleep(freq)
+                await self._sleep_until_next_tick(freq)
             except asyncio.CancelledError:
                 break
 
@@ -1300,6 +1428,10 @@ class TickEngine:
             log.exception("TickEngine %s: loop state read failed", self.agent_id)
             loop_state = {}
 
+        # Taken here, not when the tick starts: a tick that ends before its
+        # prompt (a risk block, a shutdown) leaves them for the next one.
+        self._tick_wake_reasons, self._wake_reasons = self._wake_reasons, []
+
         return build_tick_prompt(
             agent=self.agent,
             strategy=self.strategy,
@@ -1319,6 +1451,8 @@ class TickEngine:
             canvas_nudge=canvas_nudge,
             loop_state=loop_state,
             refusals=self._last_refusals,
+            wake_reasons=self._tick_wake_reasons,
+            tick_trigger=self._tick_trigger,
         )
 
     # ------------------------------------------------------------------
@@ -1529,6 +1663,7 @@ class TickEngine:
             self._journal_ownership_violations(tick_num)
             self._journal_refusals(tick_num)
             self._journal_mode_mismatch(tick_num)
+            self._journal_wake_reasons(tick_num)
 
             skill_pnl = self._last_skill_data.get("total_pnl", 0.0)
             skill_executors = len(self._last_skill_data.get("executors", []))
@@ -2080,6 +2215,21 @@ class TickEngine:
             reading=self._tick_reading or "missing",
         )
 
+    def _journal_wake_reasons(self, tick_num: int) -> None:
+        """Record why this tick ran off schedule, or what alerts it carried.
+
+        One Decisions line, so the history shows a tick that started early (and
+        the alerts a regular tick showed after the limits deferred them).
+        """
+        if not self._tick_wake_reasons:
+            return
+        label = (
+            "early_tick" if self._tick_trigger == "early" else "alerts_since_last_tick"
+        )
+        self.journal.append_action(
+            tick_num, label, "; ".join(self._tick_wake_reasons)[:500]
+        )
+
     def _journal_refusals(self, tick_num: int) -> None:
         """Record what the risk gate refused this tick, and why.
 
@@ -2382,6 +2532,10 @@ class TickEngine:
                 execution_mode=self.config.get("execution_mode", "loop"),
                 strategy=self.config.get("tick_timeout_sec"),
             ),
+            # The early-tick bell (implementation 01). ``getattr``: stand-in
+            # engines (tests, the shutdown path's SimpleNamespace) carry only
+            # some fields, the convention ``_executor_owners`` documents.
+            **_early_tick_info(self),
             "server_name": self.config.get("server_name", ""),
             # The third pin, beside ``server_name`` and ``agent_key`` below.
             # Carried so an effective-vs-file diff covers the whole pin set
