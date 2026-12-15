@@ -93,7 +93,7 @@ def _drex(monkeypatch, choice=None, probabilities=None, status=200):
     """Answer like Drex at the HTTP layer; return the requests made."""
     calls = []
     body = {
-        "model": "drex-max-finance",
+        "model": "drex-max-v2",
         "answers": {"action": {"choice": choice, "probabilities": probabilities}},
     }
 
@@ -175,7 +175,7 @@ def test_hold_ends_the_tick_without_the_model(tmp_path, monkeypatch):
     assert call["json"]["state"]["position"] == "flat"
     journal = engine.journal._path.read_text()
     assert "model_skipped" in journal
-    assert "model skipped: Drex (drex-max-finance): HOLD — hold 0.900" in journal
+    assert "model skipped: Drex (drex-max-v2): HOLD — hold 0.900" in journal
     assert "Last tick: #1" in journal
     assert engine.journal.tick_count == 1
     assert Report.updates == 1
@@ -191,7 +191,7 @@ def test_start_runs_the_model_with_the_answer_in_its_prompt(tmp_path, monkeypatc
 
     assert ctx is not None
     assert "[CORE DATA - drex_gate]" in ctx.prompt
-    assert "Drex (drex-max-finance): START — start 0.950, hold 0.050" in ctx.prompt
+    assert "Drex (drex-max-v2): START — start 0.950, hold 0.050" in ctx.prompt
     assert engine.journal.tick_count == 0
 
 
@@ -220,7 +220,7 @@ def test_open_position_asks_hold_or_stop_from_its_entry(tmp_path, monkeypatch):
     assert set(question["criteria"]) == {"stop", "hold"}
     assert question["criteria"]["stop"] == drex_gate.STOP_WHEN["LONG"]
     assert calls[0]["json"]["state"]["entry_price"] == 130.0
-    assert "Drex (drex-max-finance): STOP" in ctx.prompt
+    assert "Drex (drex-max-v2): STOP" in ctx.prompt
 
 
 def test_the_loop_s_own_rule_is_what_drex_and_the_model_get(tmp_path, monkeypatch):
@@ -334,4 +334,4 @@ def test_a_dry_run_is_shown_the_hold_instead_of_skipped(tmp_path, monkeypatch):
     ctx = asyncio.run(engine._gather_tick_context(_client()))
 
     assert ctx is not None
-    assert "Drex (drex-max-finance): HOLD" in ctx.prompt
+    assert "Drex (drex-max-v2): HOLD" in ctx.prompt

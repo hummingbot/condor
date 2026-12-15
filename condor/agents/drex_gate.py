@@ -20,7 +20,7 @@ from condor.fetchers.market_data import normalize_candle
 logger = logging.getLogger(__name__)
 
 DREX_URL = "https://console.nace.ai/v1/systemone"
-DREX_MODEL = "drex-max-finance"
+DREX_MODEL = "drex-latest"
 DREX_TIMEOUT_S = 15
 # Sent as X-Nace-Client and User-Agent; the version is pyproject.toml's.
 DREX_CLIENT = "condor/0.1.0"

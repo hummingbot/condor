@@ -95,7 +95,7 @@ def _run(monkeypatch, **config):
 
 def _answer(choice, probabilities):
     return {
-        "model": "drex-max-finance",
+        "model": "drex-max-v2",
         "answers": {
             "action": {
                 "type": "choice",
@@ -126,7 +126,7 @@ def test_flat_loop_gets_drex_choice_between_hold_and_start(monkeypatch):
 
     output = _run(monkeypatch, trading_pair="SOL-USDT")
 
-    assert "Drex (drex-max-finance): START — start 0.900, hold 0.100" in output
+    assert "Drex (drex-max-v2): START — start 0.900, hold 0.100" in output
     (call,) = calls
     assert call["url"] == "https://console.nace.ai/v1/systemone"
     assert call["headers"] == {
@@ -134,7 +134,7 @@ def test_flat_loop_gets_drex_choice_between_hold_and_start(monkeypatch):
         "X-Nace-Client": "condor/0.1.0",
         "User-Agent": "condor/0.1.0",
     }
-    assert call["json"]["model"] == "drex-max-finance"
+    assert call["json"]["model"] == "drex-latest"
     question = call["json"]["questions"]["action"]
     assert question["type"] == "choice"
     assert set(question["criteria"]) == {"start", "hold"}
@@ -150,7 +150,7 @@ def test_open_short_asks_hold_or_stop_with_loss_in_atr(monkeypatch):
 
     output = _run(monkeypatch, side="short", entry_price=100.0)
 
-    assert "Drex (drex-max-finance): STOP — stop 0.800, hold 0.200" in output
+    assert "Drex (drex-max-v2): STOP — stop 0.800, hold 0.200" in output
     state = calls[0]["json"]["state"]
     criteria = calls[0]["json"]["questions"]["action"]["criteria"]
     assert set(criteria) == {"stop", "hold"}
