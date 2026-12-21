@@ -5,6 +5,8 @@ result files, so the tests exercise resolution, curve building and the
 best-per-column ranking without touching disk.
 """
 
+from unittest.mock import AsyncMock, Mock
+
 import pytest
 
 from tests.conftest import load_shared_routine
@@ -214,6 +216,55 @@ def test_metrics_rows_star_the_winner_only():
     assert rows[1]["Net PnL"] == "$2.00"
     # Absent metrics render as a dash rather than a bogus zero.
     assert rows[0]["Sharpe"] == "—"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "pnl, expected, trend",
+    [(-10.0, "-$10.00", "down"), (0.0, "$0.00", "up"), (5.0, "$5.00", "up")],
+)
+async def test_missing_pnl_ranks_last(monkeypatch, pnl, expected, trend):
+    result, report = await compare_runs(
+        monkeypatch, [{}, {"net_pnl_quote": -20.0}, {"net_pnl_quote": pnl}]
+    )
+
+    assert result.text.endswith(f"Winner by net PnL: run2 ({expected})")
+    assert [row["Net PnL"] for row in result.table_data] == [
+        f"★ {expected}",
+        "-$20.00",
+        "—",
+    ]
+    report.kpi.assert_called_once_with(
+        "Best Net PnL", expected, delta="run2", trend=trend
+    )
+
+
+@pytest.mark.asyncio
+async def test_no_winner_when_all_pnls_are_missing(monkeypatch):
+    result, report = await compare_runs(monkeypatch, [{}, {"net_pnl_quote": None}])
+
+    assert result.text.endswith("Winner by net PnL: unavailable")
+    assert [row["Net PnL"] for row in result.table_data] == ["—", "—"]
+    report.kpi.assert_called_once_with("Best Net PnL", "—")
+
+
+async def compare_runs(monkeypatch, metrics):
+    summaries = {
+        f"run{i}": {
+            "status": "completed",
+            "has_payload": False,
+            "metrics": {"total_executors": 3, **values},
+        }
+        for i, values in enumerate(metrics)
+    }
+    store = FakeStore(list(summaries))
+    store.get_summary = summaries.get
+    monkeypatch.setattr(_compare, "get_backtest_store", lambda: store)
+    report = Mock(save=AsyncMock())
+    monkeypatch.setattr("condor.reports.ReportBuilder", Mock(return_value=report))
+
+    config = _compare.Config(task_ids=",".join(summaries))
+    return await _compare.run(config, None), report
 
 
 # -- formatting --
