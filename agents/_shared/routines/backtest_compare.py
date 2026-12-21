@@ -380,16 +380,19 @@ def _close_type_rows(runs: list[Run]) -> list[dict]:
 # -- summary --
 
 
-def _summary_text(runs: list[Run], normalize_time: bool) -> str:
+def _net_pnl_key(run: Run) -> float:
+    # Keep incomplete runs in the report, after even the largest loss.
+    pnl = run.metrics.get("net_pnl_quote")
+    return float(pnl) if pnl is not None else float("-inf")
+
+
+def _summary_text(runs: list[Run], normalize_time: bool, winner: Run | None) -> str:
     lines = [
         f"Comparing {len(runs)} backtests"
         + (" (time-aligned)" if normalize_time else ""),
         "",
     ]
-    ranked = sorted(
-        runs, key=lambda r: float(r.metrics.get("net_pnl_quote") or 0), reverse=True
-    )
-    for run in ranked:
+    for run in runs:
         m = run.metrics
         lines.append(
             f"{run.task_id} {run.label} @ {run.resolution or '?'}\n"
@@ -399,11 +402,13 @@ def _summary_text(runs: list[Run], normalize_time: bool) -> str:
             f"Max DD: {_usd(m.get('max_drawdown_usd'))} ({_pct(m.get('max_drawdown_pct'))})"
         )
     lines.append("")
-    winner = ranked[0]
-    lines.append(
-        f"Winner by net PnL: {winner.config_id or winner.task_id} "
-        f"({_usd(winner.metrics.get('net_pnl_quote'))})"
-    )
+    if winner is None:
+        lines.append("Winner by net PnL: unavailable")
+    else:
+        lines.append(
+            f"Winner by net PnL: {winner.config_id or winner.task_id} "
+            f"({_usd(winner.metrics['net_pnl_quote'])})"
+        )
     return "\n".join(lines)
 
 
@@ -460,8 +465,9 @@ async def run(config: Config, context: ContextTypes.DEFAULT_TYPE) -> RoutineResu
     if len(runs) < MIN_RUNS:
         return RoutineResult(text=_no_runs_message(store, requested, errors))
 
-    runs.sort(key=lambda r: float(r.metrics.get("net_pnl_quote") or 0), reverse=True)
-    text = _summary_text(runs, config.normalize_time)
+    runs.sort(key=_net_pnl_key, reverse=True)
+    winner = runs[0] if runs[0].metrics.get("net_pnl_quote") is not None else None
+    text = _summary_text(runs, config.normalize_time, winner)
 
     metrics_rows = _metrics_rows(runs)
     close_rows = _close_type_rows(runs)
@@ -471,15 +477,16 @@ async def run(config: Config, context: ContextTypes.DEFAULT_TYPE) -> RoutineResu
     builder = ReportBuilder(title=f"Backtest Comparison ({len(runs)} runs)")
     builder.source("routine", "backtest_compare").tags(["backtest", "compare"])
 
-    winner = runs[0]
-    builder.kpi(
-        "Best Net PnL",
-        _usd(winner.metrics.get("net_pnl_quote")),
-        delta=winner.config_id or winner.task_id,
-        trend=(
-            "up" if float(winner.metrics.get("net_pnl_quote") or 0) >= 0 else "down"
-        ),
-    )
+    if winner is None:
+        builder.kpi("Best Net PnL", "—")
+    else:
+        pnl = float(winner.metrics["net_pnl_quote"])
+        builder.kpi(
+            "Best Net PnL",
+            _usd(pnl),
+            delta=winner.config_id or winner.task_id,
+            trend="up" if pnl >= 0 else "down",
+        )
     builder.markdown(
         "\n".join(
             f"- `{r.task_id}` — **{r.label}** @ {r.resolution or '?'} "
