@@ -195,3 +195,26 @@ def test_the_public_tool_returns_the_verification_fields():
     assert result["wrote"] is True
     assert result["outcome"] in ("created", "updated")
     assert "total_amount_quote" in result["unverified_fields"]
+
+
+def test_the_agent_is_told_which_fields_were_lost(monkeypatch):
+    """The MCP tool returns only the message, so the warning has to be in it."""
+    from mcp_servers.hummingbot_api import server
+
+    stored = {k: v for k, v in CONFIG.items() if k != "total_amount_quote"}
+
+    async def get_client():
+        return ScriptedClient(stored_after=stored)
+
+    monkeypatch.setattr(server.hummingbot_client, "get_client", get_client)
+    text = asyncio.run(
+        server.manage_controllers(
+            action="upsert",
+            target="config",
+            config_name=CONFIG["id"],
+            config_data=dict(CONFIG),
+            confirm_override=True,
+        )
+    )
+    assert "total_amount_quote" in text
+    assert "WARNING" in text

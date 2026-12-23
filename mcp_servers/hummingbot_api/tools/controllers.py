@@ -596,6 +596,14 @@ async def modify_controllers(
                     "saved config"
                 )
             unverified = _fields_that_did_not_land(clean_data, stored)
+            message = f"Config {'updated' if exists else 'created'}: {result}"
+            if unverified:
+                # The tool hands the agent this message and nothing else.
+                message += (
+                    "\n\nWARNING: these fields were sent but are missing or "
+                    f"different in the saved config: {', '.join(unverified)}. "
+                    "Check them before deploying."
+                )
             return {
                 "action": "upsert",
                 "target": "config",
@@ -608,7 +616,7 @@ async def modify_controllers(
                 # raised: the backend may legitimately drop a field, but a
                 # caller planning a deploy should know which ones it lost.
                 "unverified_fields": unverified,
-                "message": f"Config {'updated' if exists else 'created'}: {result}",
+                "message": message,
             }
 
         elif action == "delete":
