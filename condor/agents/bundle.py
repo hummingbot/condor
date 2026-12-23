@@ -699,6 +699,8 @@ def build(
             text = _scrub_markdown(text)
         if rel.as_posix() == AGENT_MD:
             text = _carried_agent_md(text, agent_uid)
+        elif rel.name == "loop.md":
+            text = _carried_loop_md(text, agent_home(slug) / rel.parent)
         files.append(BundleFile(path=rel.as_posix(), sha256=_digest(text), text=text))
 
     digest = _content_digest(files)
@@ -765,6 +767,32 @@ def _carried_agent_md(text: str, agent_uid: str) -> str:
     meta[AGENT_UID_KEY] = agent_uid
     for key in BOOKKEEPING_KEYS:
         meta.pop(key, None)
+    return render_frontmatter(meta, body)
+
+
+def _carried_loop_md(text: str, home: Path) -> str:
+    """The ``loop.md`` the bundle carries: ``default_config`` as it actually
+    runs, not the frontmatter's own stale copy.
+
+    A chat-driven config update (``update_strategy``) and the dashboard's own
+    config editor both write only ``config.yml`` (see ``load_full_config``),
+    never ``loop.md``'s frontmatter — so a bundle that just read the file
+    back would ship whatever ``default_config`` the loop was *created* with,
+    silently dropping every edit approved since.
+
+    A loop with no ``config.yml`` at all has nothing an edit could have left
+    behind, so the file is returned untouched — ``load_full_config`` fills in
+    every ``AgentConfig`` default regardless, which would otherwise pad a
+    never-customized loop's frontmatter with a full config block it never had.
+    """
+    if not (home / "config.yml").exists():
+        return text
+
+    from condor.agents.config import load_full_config
+
+    meta, body = parse_frontmatter(text)
+    meta = meta if isinstance(meta, dict) else {}
+    meta["default_config"] = load_full_config(home, meta.get("default_config") or {})
     return render_frontmatter(meta, body)
 
 
@@ -1095,12 +1123,13 @@ def apply(import_plan: ImportPlan, user_id: int) -> dict:
 
     slug = import_plan.slug
     home = agent_home(slug)
-    # ``home`` can predate this import: a deleted agent's memory, loops,
-    # skills or store survive ``AgentStore.delete()`` on purpose, and
-    # ``_collision`` deliberately lets a reimport write into that leftover
-    # directory (it judges the collision by the store, not by the directory's
-    # existence). Snapshotting what was already there means a failure below
-    # rolls back only this import's own writes, never the retained content.
+    # ``home`` can predate this import: a *previous* import attempt into this
+    # same slug that failed partway (``_collision`` judges by the store, not
+    # by the directory's existence, so a retry is allowed to write here).
+    # AgentStore.delete() clears the whole home (CORR-1134), so a deleted
+    # agent's slug starts genuinely empty — it is only a failed import's own
+    # leftovers this snapshot protects. A failure below then rolls back only
+    # this import's own writes, never what was already there.
     pre_existing = (
         {p.relative_to(home) for p in home.rglob("*") if p.is_file()}
         if home.exists()
@@ -1221,11 +1250,11 @@ def _undo_partial_import(home: Path, pre_existing: set[Path]) -> None:
 
     ``pre_existing`` is the file set ``apply`` snapshotted before writing
     anything, so this rolls back exactly the files this import added — never
-    a deleted agent's retained memory, loops, skills or store, which were
-    already there and are never this import's to remove. Best-effort: a file
-    that will not unlink or a directory that still has something in it is
-    left alone rather than raising a second exception on top of the one that
-    triggered this cleanup.
+    whatever a previous failed import into this same slug already left
+    behind, which is already there and is never this import's to remove.
+    Best-effort: a file that will not unlink or a directory that still has
+    something in it is left alone rather than raising a second exception on
+    top of the one that triggered this cleanup.
     """
     paths = sorted(home.rglob("*"), key=lambda p: len(p.parts), reverse=True)
     for path in paths:
@@ -1321,14 +1350,12 @@ def _collision(slug: str) -> tuple[str, str]:
     if slug == CHAT_SLUG:
         return slug, _first_free(slug)
     store = AgentStore()
-    # Not a bare ``agent_home(slug).exists()`` check: AgentStore.delete()
-    # intentionally leaves the directory behind when strategies/store survive
-    # it, so a deleted agent's old home would otherwise collide forever with
-    # its own reimport. ``store.get`` is the actual "is something installed
-    # here" answer, through both layers; ``apply``'s own failure cleanup
-    # (``_undo_partial_import``) is what makes writing into that leftover
-    # directory safe — it rolls back only the files this import added, never
-    # the retained content a failed import must not touch.
+    # Not a bare ``agent_home(slug).exists()`` check: a previous import's own
+    # failure can leave a home on disk with no ``AGENT.md`` (``apply``'s
+    # failure path removes only what *it* wrote — see ``_undo_partial_import``),
+    # and that leftover home must not collide forever with a retry.
+    # ``store.get`` is the actual "is something installed here" answer,
+    # through both layers.
     if store.get(slug) is not None:
         return slug, _first_free(slug)
     return "", ""
@@ -2164,26 +2191,40 @@ def plan_update(
                 )
             )
 
-    if stamp is not None and bundle.version < stamp.version:
+    # Which number orders this bundle against the installed one. A bundle
+    # derived from a Botcamp zip always says version 1, so for a hub update the
+    # bundle's own counter orders nothing: every update read as "the same
+    # version, new build", and an agent that had once taken a file bundle at
+    # version 2 could never take a hub update again. The listing version is the
+    # hub's lineage, and the stamp carries the one last installed.
+    if hub_version:
+        incoming_version = hub_version
+        stamped_version = stamp.hub_version if stamp is not None else 0
+        what = "Botcamp version"
+    else:
+        incoming_version = bundle.version
+        stamped_version = stamp.version if stamp is not None else 0
+        what = "version"
+    if stamp is not None and incoming_version < stamped_version:
         blockers.append(
             UpdateBlocker(
                 code="older_bundle",
                 message=(
-                    f"This bundle is version {bundle.version} and '{slug}' is "
-                    f"already at version {stamp.version} — it is not newer."
+                    f"This bundle is {what} {incoming_version} and '{slug}' is "
+                    f"already at {what} {stamped_version} — it is not newer."
                 ),
             )
         )
     elif (
         stamp is not None
-        and bundle.version == stamp.version
+        and incoming_version == stamped_version
         and carried != stamp.digests
     ):
         warnings.append(
             UpdateWarning(
                 code="same_version_new_build",
                 message=(
-                    f"This bundle says version {bundle.version}, the same as the "
+                    f"This bundle says {what} {incoming_version}, the same as the "
                     "one installed, but its files differ — a different build of "
                     "the same version. A version only orders bundles within one "
                     "agent's lineage; the diff is the authoritative answer."
@@ -2270,6 +2311,10 @@ def plan_update(
 def _engine_running(slug: str) -> bool:
     """Whether a ``TickEngine`` exists for ``slug`` — a live trading loop.
 
+    The registry is keyed by each engine's ``agent_id``
+    (``{agent}.{strategy}_{N}``), never by the bare agent slug, so the answer
+    comes from the engines' owning agents rather than from a lookup by ``slug``.
+
     A supervisor that cannot be reached answers *no engine*: this is one of six
     blockers and the only one that depends on live runtime state, and a preview
     that refused every update because the supervisor was mid-import would be a
@@ -2277,9 +2322,12 @@ def _engine_running(slug: str) -> bool:
     the check runs again against the state of the moment.
     """
     try:
-        from condor.agents.engine import get_engine
+        from condor.agents import engine as engine_module
 
-        return get_engine(slug) is not None
+        return any(
+            getattr(getattr(live, "agent", None), "slug", None) == slug
+            for live in engine_module.get_all_engines().values()
+        )
     except Exception:  # noqa: BLE001 - no supervisor is not a running loop
         log.debug("agents: could not ask the supervisor about '%s'", slug)
         return False
@@ -2356,13 +2404,18 @@ def apply_update(update_plan: UpdatePlan, user_id: int = 0) -> dict:
                 code_trust.allow(slug, name, texts[row.path])
     if _verdict_of(update_plan, AGENT_MD) == UNCHANGED:
         _carry_bookkeeping(home / AGENT_MD, update_plan)
+    # Copied from the stamp on disk rather than built fresh: a plain file
+    # update says nothing about where the agent came from, so the ``hub_*``
+    # provenance ``record_hub_install`` left there has to survive it.
     write_stamp(
         home,
-        BundleStamp(
-            agent_uid=update_plan.agent_uid,
-            version=update_plan.version,
-            exported_at=update_plan.bundle.exported_at,
-            digests=digests,
+        (read_stamp(home) or BundleStamp()).model_copy(
+            update={
+                "agent_uid": update_plan.agent_uid,
+                "version": update_plan.version,
+                "exported_at": update_plan.bundle.exported_at,
+                "digests": digests,
+            }
         ),
     )
 

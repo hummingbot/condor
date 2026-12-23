@@ -85,7 +85,7 @@ export function PriceField({
           }
           className={`flex items-center rounded border px-2 transition-colors ${
             isActive
-              ? "border-[var(--color-primary)] bg-[var(--color-primary)]/20 text-[var(--color-primary)]"
+              ? "border-[var(--color-primary)] bg-[var(--color-primary-fill)]/20 text-[var(--color-primary)]"
               : "border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text-muted)] hover:bg-[var(--color-surface-hover)]"
           }`}
           title="Pick from chart"
@@ -291,11 +291,11 @@ export function SelectField({
               }}
               className={`flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-xs transition-colors ${
                 isActive
-                  ? "bg-[var(--color-primary)]/10 text-[var(--color-primary)]"
+                  ? "bg-[var(--color-primary-fill)]/10 text-[var(--color-primary)]"
                   : "text-[var(--color-text)] hover:bg-[var(--color-surface-hover)]"
               }`}
             >
-              {isActive && <span className="h-1.5 w-1.5 rounded-full bg-[var(--color-primary)]" />}
+              {isActive && <span className="h-1.5 w-1.5 rounded-full bg-[var(--color-primary-fill)]" />}
               <span className={isActive ? "" : "ml-3.5"}>{opt.label}</span>
             </button>
           );
@@ -327,7 +327,7 @@ export function ToggleField({
         aria-label={label}
         onClick={() => dispatch({ type: "SET_FIELD", field, value: !value })}
         className={`relative h-5 w-9 rounded-full transition-colors ${
-          value ? "bg-[var(--color-primary)]" : "bg-[var(--color-border)]"
+          value ? "bg-[var(--color-primary-fill)]" : "bg-[var(--color-border)]"
         }`}
       >
         <span
@@ -483,8 +483,10 @@ export function AmountField({
           value={localValue}
           onChange={handleChange}
           onBlur={() => setLocalValue(displayValue === 0 ? "" : String(Number(displayValue.toPrecision(8))))}
-          placeholder="0"
-          className="flex-1 rounded border border-[var(--color-border)] bg-[var(--color-bg)] px-2.5 py-1.5 font-mono text-xs text-[var(--color-text)] placeholder:text-[var(--color-text-muted)]/40 focus:border-[var(--color-primary)] focus:outline-none"
+          // A faint "0" read as a disabled field holding a value (UX review);
+          // the amount is the one input every order needs, so it asks for it.
+          placeholder="Enter amount"
+          className="flex-1 rounded border border-[var(--color-border)] bg-[var(--color-bg)] px-2.5 py-1.5 font-mono text-xs text-[var(--color-text)] placeholder:text-[var(--color-text-muted)] focus:border-[var(--color-primary)] focus:outline-none"
         />
         <button
           onClick={toggleUnit}
@@ -530,7 +532,20 @@ export function LeverageField({
       </div>
     );
   }
-  return <NumberField label="Leverage" value={value} field={field} dispatch={dispatch} step={1} min={1} suffix="x" />;
+  // A rough guide, not the venue's number: with isolated margin the position is
+  // gone after a move of about 1/leverage (less once fees and maintenance margin
+  // count), which is the figure a first-time trader needs before going above 1x.
+  const liqMovePct = value > 1 ? 100 / value : null;
+  return (
+    <div className="min-w-0">
+      <NumberField label="Leverage" value={value} field={field} dispatch={dispatch} step={1} min={1} suffix="x" />
+      {liqMovePct !== null && (
+        <p className="mt-0.5 text-[10px] text-amber-400">
+          Liquidated after a ~{Number(liqMovePct.toPrecision(2))}% move against you
+        </p>
+      )}
+    </div>
+  );
 }
 
 // ── Shared constants ──
