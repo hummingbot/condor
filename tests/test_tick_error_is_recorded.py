@@ -96,3 +96,31 @@ def test_persisting_a_tick_marks_the_iteration(tmp_path, monkeypatch):
 
     asyncio.run(engine._persist_tick(_Ctx(), "text", [], 0.1))
     assert engine._ticked_this_iteration is True
+
+
+def test_a_failed_snapshot_write_does_not_count_the_tick_twice(tmp_path, monkeypatch):
+    """The tick is counted before its snapshot is written, so that write can fail."""
+    engine = _engine(tmp_path, monkeypatch)
+
+    class _Ctx:
+        prompt = "p"
+        executors_summary = ""
+        risk_state = type("R", (), {"to_dict": lambda self: {}})()
+
+    def disk_full(**kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(engine.journal, "save_full_snapshot", disk_full)
+
+    async def tick():
+        engine._running = False
+        await engine._persist_session(
+            _Ctx(), "text", [], 0.1, "2026-01-01 00:00 UTC", ""
+        )
+
+    monkeypatch.setattr(engine, "_tick", tick)
+    engine._running = True
+    asyncio.run(engine._run_ticks(0, "loop"))
+
+    assert engine.journal.tick_count == 1
+    assert "disk full" in engine.journal.read_full()

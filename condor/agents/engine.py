@@ -1541,6 +1541,9 @@ class TickEngine:
                 response_summary=response_text[:500],
                 actions=len(tick_actions),
             )
+            # Set here, not after _persist_session returns: a snapshot write that
+            # fails further down must not count this same tick a second time.
+            self._ticked_this_iteration = True
 
             self._journal_ownership_violations(tick_num)
             self._journal_refusals(tick_num)
