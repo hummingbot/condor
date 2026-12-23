@@ -543,7 +543,7 @@ def test_stop_all_stops_every_engine(tmp_path):
         dirs.append(d)
         engine = _fake_engine(d, num=i)
 
-        async def _stop(agent_id=engine.agent_id):
+        async def _stop(agent_id=engine.agent_id, stop_bots=True):
             stopped.append(agent_id)
             supervisor.unregister(agent_id, LoopState.STOPPED)
             return True
@@ -576,11 +576,11 @@ def test_stop_all_keeps_the_stopped_a_winddown_wrote(tmp_path):
     winding = _fake_engine(winding_dir, num=2)
     winding._shutting_down = True
 
-    async def _plain_stop():
+    async def _plain_stop(stop_bots=True):
         supervisor.unregister(plain.agent_id, LoopState.STOPPED)
         return True
 
-    async def _winding_stop():
+    async def _winding_stop(stop_bots=True):
         # The winddown's finally ends the run while stop() waits for it.
         supervisor.unregister(winding.agent_id, LoopState.STOPPED)
         return False
@@ -605,7 +605,7 @@ def _sleeping_engines(tmp_path, supervisor, delays):
         d.mkdir()
         engine = _fake_engine(d, num=i)
 
-        async def _stop(engine=engine, delay=delay):
+        async def _stop(engine=engine, delay=delay, stop_bots=True):
             await asyncio.sleep(delay)
             supervisor.unregister(engine.agent_id, LoopState.STOPPED)
             return True
@@ -637,7 +637,7 @@ def test_stop_all_one_failing_stop_does_not_cost_the_others(tmp_path):
     supervisor = LoopSupervisor()
     good, bad = _sleeping_engines(tmp_path, supervisor, [0.0, 0.0])
 
-    async def _boom():
+    async def _boom(stop_bots=True):
         raise RuntimeError("stop blew up")
 
     bad.stop = _boom
@@ -683,7 +683,7 @@ def test_stop_all_deadline_does_not_abandon_a_winddown(tmp_path, monkeypatch):
     winding._shutting_down = True
     finished = []
 
-    async def _winding_stop():
+    async def _winding_stop(stop_bots=True):
         await asyncio.sleep(0.3)
         supervisor.unregister(winding.agent_id, LoopState.STOPPED)
         finished.append(True)

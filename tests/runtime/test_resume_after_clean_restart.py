@@ -62,7 +62,7 @@ def _seed_suspended(
 class _StoppableEngine(SimpleNamespace):
     """Enough of an engine for ``stop_all``: stop() unregisters, as the real one does."""
 
-    async def stop(self):
+    async def stop(self, *, stop_bots=True):
         self.supervisor.unregister(self.agent_id, LoopState.STOPPED)
         return True
 
