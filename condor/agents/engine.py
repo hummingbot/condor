@@ -209,6 +209,9 @@ class TickEngine:
     _tick_reading: str = field(default="", init=False)
     _last_successful_action_at: float = field(default=0.0, init=False)
     _last_error: str = field(default="", init=False)
+    # Whether the tick in flight already wrote its Ticks line (so a failure
+    # raised after _persist_tick is not counted twice).
+    _ticked_this_iteration: bool = field(default=False, init=False)
     # The first tick's two moments, so a caller that started this run can report
     # what the run did instead of that a task was created (CORR-728).
     # ``_first_tick_arrived`` is set as the tick is entered; ``_first_tick_done``
@@ -869,6 +872,7 @@ class TickEngine:
             if not self._paused:
                 tick_error = ""
                 self._first_tick_arrived.set()
+                self._ticked_this_iteration = False
                 try:
                     await self._tick()
                     self._last_error = ""
@@ -891,7 +895,16 @@ class TickEngine:
                         # The error is in the log above and still reaches the
                         # owner below.
                         try:
+                            # The agent's next prompt and the report read the
+                            # failure from Decisions, so it always goes there.
                             self.journal.append_error(tick_error)
+                            if not self._ticked_this_iteration:
+                                # A tick that raised before it was recorded left
+                                # the counter where it was: the session read as
+                                # never having ticked (status.tick 0) while its
+                                # tool calls may already have left orders on the
+                                # venue. Count it.
+                                self.journal.record_tick("failed")
                         except Exception:
                             log.exception(
                                 "TickEngine %s: could not journal the tick error",
@@ -1431,6 +1444,7 @@ class TickEngine:
             await self._persist_session(
                 ctx, response_text, tool_calls, tick_duration, timestamp, failure
             )
+        self._ticked_this_iteration = True
 
     def _persist_experiment(
         self,
@@ -1525,6 +1539,9 @@ class TickEngine:
                 response_summary=response_text[:500],
                 actions=len(tick_actions),
             )
+            # Set here, not after _persist_session returns: a snapshot write that
+            # fails further down must not count this same tick a second time.
+            self._ticked_this_iteration = True
 
             self._journal_ownership_violations(tick_num)
             self._journal_refusals(tick_num)
