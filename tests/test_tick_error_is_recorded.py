@@ -50,7 +50,9 @@ def test_a_failed_tick_is_counted_and_says_why(tmp_path, monkeypatch):
         "a tick that raised must still be counted; otherwise status.json reports "
         "tick 0 for a session that may already have placed orders"
     )
-    assert "failed: model exploded" in engine.journal.read_full()
+    assert "| failed" in engine.journal.read_full()
+    # The next prompt reads the failure from here, not from the tick record.
+    assert "model exploded" in engine.journal.get_recent_decisions(count=3)
 
 
 def test_a_tick_already_persisted_is_not_counted_twice(tmp_path, monkeypatch):
@@ -70,7 +72,7 @@ def test_a_tick_already_persisted_is_not_counted_twice(tmp_path, monkeypatch):
 
     text = engine.journal.read_full()
     assert engine.journal.tick_count == 1, "the same tick must not be counted twice"
-    assert "failed: turn failed" not in text
+    assert "| failed" not in text
 
 
 def test_persisting_a_tick_marks_the_iteration(tmp_path, monkeypatch):

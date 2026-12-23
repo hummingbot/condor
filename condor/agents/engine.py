@@ -895,18 +895,16 @@ class TickEngine:
                         # The error is in the log above and still reaches the
                         # owner below.
                         try:
-                            if self._ticked_this_iteration:
-                                self.journal.append_error(tick_error)
-                            else:
-                                # A tick that raised never reached
-                                # _persist_session, so it wrote no Ticks line
-                                # and left the counter where it was: the session
-                                # read as never having ticked (status.tick 0)
-                                # while its tool calls may already have left
-                                # orders on the venue. Count it. The reason
-                                # rides on the tick record, and the error stream
-                                # does not repeat it -- one mention per failure.
-                                self.journal.record_tick("failed: " + tick_error)
+                            # The agent's next prompt and the report read the
+                            # failure from Decisions, so it always goes there.
+                            self.journal.append_error(tick_error)
+                            if not self._ticked_this_iteration:
+                                # A tick that raised before it was recorded left
+                                # the counter where it was: the session read as
+                                # never having ticked (status.tick 0) while its
+                                # tool calls may already have left orders on the
+                                # venue. Count it.
+                                self.journal.record_tick("failed")
                         except Exception:
                             log.exception(
                                 "TickEngine %s: could not journal the tick error",
