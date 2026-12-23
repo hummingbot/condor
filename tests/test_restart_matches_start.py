@@ -155,7 +155,7 @@ class RecordingEngine:
         if RecordingEngine.supervisor is not None:
             RecordingEngine.supervisor.register(self)
 
-    async def stop(self):
+    async def stop(self, *, stop_bots=True):
         self.stopped = True
         if RecordingEngine.supervisor is not None:
             RecordingEngine.supervisor.unregister(self.agent_id)
@@ -514,7 +514,7 @@ class RouteEngine:
     async def start(self):
         return None
 
-    async def stop(self):
+    async def stop(self, *, stop_bots=True):
         self.stopped = True
         return True
 

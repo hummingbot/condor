@@ -493,8 +493,12 @@ class TickEngine:
             self.config.get("frequency_sec", 60),
         )
 
-    async def stop(self) -> bool:
+    async def stop(self, *, stop_bots: bool = True) -> bool:
         """Stop gracefully (positions are kept).
+
+        ``stop_bots=False`` ends the loop and leaves the bots it deployed
+        running. It is for a stop nobody asked for: Condor exiting, or a restart
+        replacing this engine. The next session adopts them.
 
         Returns True when this call performed the stop. When an emergency
         winddown is already in flight (risk kill-switch inside the tick task, or
@@ -562,7 +566,8 @@ class TickEngine:
         # ends the loop, not the thing the loop started. Stop it for the same
         # reason the emergency winddown does (MM-3) -- a session that reports
         # itself stopped must not leave a controller placing orders.
-        await self._stop_bots_on_stop()
+        if stop_bots:
+            await self._stop_bots_on_stop()
         await self._finish(LoopState.STOPPED, "user")
         return True
 

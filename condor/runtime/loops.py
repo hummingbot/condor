@@ -300,7 +300,7 @@ class LoopSupervisor:
 
         async def _stop_one(engine) -> None:
             try:
-                stopped = await engine.stop()
+                stopped = await engine.stop(stop_bots=False)
             except Exception:
                 log.exception("Error stopping engine %s", engine.agent_id)
             else:
@@ -763,7 +763,7 @@ class LoopSupervisor:
                 strategy.slug,
                 live.agent_id,
             )
-            await live.stop()
+            await live.stop(stop_bots=False)
 
         engine = TickEngine(
             agent=agent,
