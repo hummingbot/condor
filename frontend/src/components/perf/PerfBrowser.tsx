@@ -33,7 +33,8 @@ import {
 import { LogsSection } from "@/components/bots/LogsSection";
 import { PnlEvolutionChart } from "@/components/bots/PnlEvolutionChart";
 import { ExecutorChart } from "@/components/charts/ExecutorChart";
-import { DetailPanel } from "@/components/perf/ExecutorTable";
+import { ChartState } from "@/components/charts/ChartState";
+import { LiveDetailPanel } from "@/components/perf/ExecutorTable";
 import { ExecutorRows, StopConfirmDialog } from "@/components/perf/ExecutorRows";
 import { ControllerToggle } from "@/components/perf/ControllerToggle";
 import { useExecutorStop } from "@/components/perf/executorActions";
@@ -126,7 +127,7 @@ import { chartNotice } from "@/lib/perf-notices";
 import { buildPositionRows, parseSide, type PositionRow } from "@/lib/perf-positions";
 import { groupSpine, type FloorBucket } from "@/components/agent/floor/floor";
 import { mergeOwnerRows, ownerSeries } from "@/lib/owner-series";
-import { aggregatePnlSeries, snapshotsFromRunHistory } from "@/lib/pnl-chart";
+import { aggregatePnlSeries, snapshotsFromRunHistory, type PnlChartPoint } from "@/lib/pnl-chart";
 import { buildAttributor, runWindows } from "@/lib/run-attribution";
 import { dropDeletedRunQueries } from "@/lib/run-deletion";
 import type { ConvertFn } from "@/lib/rates";
@@ -177,19 +178,52 @@ function plural(count: number, noun: string): string {
  * fold at face value and disclose it. Never guess a quote from a bot's name,
  * and never pass the total off as dollars in silence. Drawn wherever a scope's
  * numbers are, which is why it is a component rather than a line in one header.
+ *
+ * A pair with **no rate** is the same failure by another road (FP-01): the
+ * leaf names its quote, but `convert` has nothing to divide by and hands the
+ * value back in quote units, which the fold adds to the dollars. `quotes` is
+ * what the fold and the chart reported they could not convert. While the rates
+ * are still loading that is every non-USD quote on the page, and the tiles are
+ * withheld rather than disclosed — so the line says that instead.
  */
-function UnpricedNote({ leaves }: { leaves: PerfLeaf[] }) {
-  if (leaves.length === 0) return null;
+function UnpricedNote({
+  leaves,
+  quotes,
+  loading,
+}: {
+  leaves: PerfLeaf[];
+  quotes: string[];
+  loading: boolean;
+}) {
+  if (leaves.length === 0 && quotes.length === 0) return null;
   return (
-    <span
-      className="block truncate text-[10px] text-amber-500/90"
-      title={`These stopped holding no position, so the record no longer says which pair they traded: ${leaves
-        .map((leaf) => leaf.label)
-        .join(", ")}`}
-    >
-      {plural(leaves.length, "record")} named no quote currency — counted at face value, not
-      converted
-    </span>
+    <>
+      {quotes.length > 0 &&
+        (loading ? (
+          <span data-unconverted="loading" className="block truncate text-[10px] text-[var(--color-text-muted)]">
+            Loading conversion rates for {quotes.join(", ")}…
+          </span>
+        ) : (
+          <span
+            data-unconverted="no-rate"
+            className="block truncate text-[10px] text-amber-500/90"
+            title="No conversion rate is available for these quote currencies, so amounts in them are added to the totals and the chart as they are — in their own currency, not the display currency."
+          >
+            ⚠ No rate for {quotes.join(", ")} — counted at face value, not converted
+          </span>
+        ))}
+      {leaves.length > 0 && (
+        <span
+          className="block truncate text-[10px] text-amber-500/90"
+          title={`These stopped holding no position, so the record no longer says which pair they traded: ${leaves
+            .map((leaf) => leaf.label)
+            .join(", ")}`}
+        >
+          {plural(leaves.length, "record")} named no quote currency — counted at face value, not
+          converted
+        </span>
+      )}
+    </>
   );
 }
 
@@ -212,6 +246,12 @@ const FLEET_SCOPE = "all";
 
 /** Held still, so an absent fleet map is not a new array on every render. */
 const EMPTY_OWNERS: FleetOwner[] = [];
+
+/** A scope that does not split: no owner chart, and nothing it failed to convert. */
+const NO_OWNER_FOLD: { chart: ReturnType<typeof mergeOwnerRows> | null; unconverted: string[] } = {
+  chart: null,
+  unconverted: [],
+};
 
 /** Held still, so an unpassed `snapshots` prop is not a new array on every render. */
 const EMPTY_SNAPSHOTS: ControllerPerformanceSnapshot[] = [];
@@ -323,6 +363,15 @@ interface PerfBrowserProps {
   server: string;
   convert: ConvertFn;
   currencySymbol: string;
+  /**
+   * The rate table behind `convert` has not answered yet (FP-01).
+   *
+   * Until it does, `convert` hands every non-USD amount back unconverted, and
+   * a total folded then is quote units under a display-currency symbol. The
+   * money tiles read "—" for as long as this is true *and* something in scope
+   * actually needs a rate. Unpassed reads as loaded.
+   */
+  ratesLoading?: boolean;
   /**
    * The fleet's performance history, already fetched by the page. A single
    * controller still loads its own finer series (see ControllerPnlChart); the
@@ -552,6 +601,7 @@ export function PerfBrowser({
   server,
   convert,
   currencySymbol,
+  ratesLoading = false,
   snapshots = EMPTY_SNAPSHOTS,
   truncated = false,
   executors = EMPTY_EXECUTORS,
@@ -696,7 +746,10 @@ export function PerfBrowser({
   // Stopping and the detail panel belong to whichever executor is in reach,
   // which is now any scope rather than one page (FEAT-086).
   const stop = useExecutorStop(server);
-  const [detail, setDetail] = useState<ExecutorInfo | null>(null);
+  // The *id* of the executor in the panel, never the clicked row's object:
+  // that object is one frame, and the panel has to follow the frames after it.
+  const [detailId, setDetailId] = useState<string | null>(null);
+  const selectDetail = useCallback((ex: ExecutorInfo | null) => setDetailId(ex?.id ?? null), []);
   // The run whose archived database is open, if any. The drill-in is its own
   // view rather than a pane, because the archive is a different database with
   // its own controllers and its own history.
@@ -1272,6 +1325,8 @@ export function PerfBrowser({
     () => nodes.get(effectiveScopeId) ?? rootNode,
     [nodes, effectiveScopeId, rootNode],
   );
+  // Nothing running at fleet scope: the empty card with Deploy is the page.
+  const hideEmptyFigures = emptyPopulation && scope.kind === "fleet";
 
   /**
    * How big the tree is, for the button that selects all of it.
@@ -1460,7 +1515,12 @@ export function PerfBrowser({
    * The long `gcTime` is the same fact said to the other end of the cache:
    * clicking down a list of runs and back should not re-walk the first one.
    */
-  const { data: runHistory, isFetching: runHistoryLoading } = useQuery({
+  const {
+    data: runHistory,
+    isFetching: runHistoryLoading,
+    isError: runHistoryFailed,
+    refetch: refetchRunHistory,
+  } = useQuery({
     queryKey: ["run-history", server, scopeRun?.bot_name, scopeRun?.created_at],
     queryFn: () =>
       api.getRunHistory(
@@ -1572,6 +1632,16 @@ export function PerfBrowser({
   const scopedExecutors = useMemo(
     () => collectLeaves(scope, "executor").map((leaf) => leaf.source as ExecutorInfo),
     [scope],
+  );
+
+  /**
+   * Where the detail panel looks its executor up. The scope's own rows first —
+   * they are what was clicked — then everything the page loaded, so moving the
+   * scope elsewhere does not read as the executor having gone.
+   */
+  const detailExecutors = useMemo(
+    () => (executors ? [...scopedExecutors, ...executors] : scopedExecutors),
+    [scopedExecutors, executors],
   );
 
   /**
@@ -1969,7 +2039,10 @@ export function PerfBrowser({
   // scope-kind test anywhere: a scope that does not split answers with no
   // owners, and the aggregate chart below is what draws instead.
 
-  const ownerLines = useMemo(() => scopeOwners(scope, cv, now), [scope, cv, now]);
+  // Not a function of `now`: capital and net do not read the clock, and
+  // `ownerChart` below — N+1 folds of the whole history — is keyed on these
+  // lines' identity, so a minute tick must not mint new ones (FP-11).
+  const ownerLines = useMemo(() => scopeOwners(scope, cv), [scope, cv]);
 
   /**
    * The owner lines and their Total, merged onto one timeline.
@@ -1983,15 +2056,18 @@ export function PerfBrowser({
    * spines partition the scope's own, so the lines add up to it by construction
    * rather than by assertion (see `lib/owner-series`).
    */
-  const ownerChart = useMemo(() => {
-    if (ownerLines.length === 0) return null;
-    const series = ownerSeries(snapshots, ownerLines, scopedControllers, convert);
+  const ownerFold = useMemo(() => {
+    if (ownerLines.length === 0) return NO_OWNER_FOLD;
+    const unconverted = new Set<string>();
+    const series = ownerSeries(snapshots, ownerLines, scopedControllers, convert, unconverted);
     const merged = mergeOwnerRows([series.total], series.owners);
     // The same two-point threshold the aggregate chart holds itself to, and for
     // the same reason: a split of a history that has not been recorded yet says
     // less than the chain's own "no performance history" does.
-    return merged.rows.length >= 2 ? merged : null;
+    if (merged.rows.length < 2) return NO_OWNER_FOLD;
+    return { chart: merged, unconverted: [...unconverted] };
   }, [ownerLines, snapshots, scopedControllers, convert]);
+  const ownerChart = ownerFold.chart;
 
   // The same spine the tiles are folded from, cut two ways that the tree cannot
   // cut it: `leaf.connector` is on the leaf but is deliberately not a
@@ -2045,7 +2121,10 @@ export function PerfBrowser({
     (scope.kind === "controller" || scope.kind === "executor");
 
   /** The controller-history candidate: what this scope drew before FEAT-087. */
-  const controllerPoints = useMemo(() => {
+  const controllerFold = useMemo(() => {
+    // What the fold could not convert, alongside the points (FP-01).
+    const unconverted = new Set<string>();
+    const points = ((): PnlChartPoint[] => {
     // This scope splits, so the chart on screen is `OwnerPnlChart` (the JSX
     // below tests `ownerChart` first) and this candidate is never read. It is
     // also the *same fold*: `ownerSeries` already ran `aggregatePnlSeries` over
@@ -2084,17 +2163,20 @@ export function PerfBrowser({
         // records over would draw a flat line from its final trade to this
         // instant, which reads as a bot still holding a position. The curve
         // ends where the trading ended.
-        return aggregatePnlSeries(expanded, keys, [], convert);
+        return aggregatePnlSeries(expanded, keys, [], convert, unconverted);
       }
       // Nothing sampled: the outcome fold is the fallback, and
       // `resolvePerfSeries` reaches it because this candidate came back empty.
       return [];
     }
-    return aggregatePnlSeries(snapshots, scopedKeys, scopedControllers, convert);
+    return aggregatePnlSeries(snapshots, scopedKeys, scopedControllers, convert, unconverted);
+    })();
+    return { points, unconverted: [...unconverted] };
   }, [
     ownerChart, activeCtrl, population, snapshots, scopedKeys, scopedControllers,
     convert, runHistory, scopeRun, archiveOnlyController,
   ]);
+  const controllerPoints = controllerFold.points;
 
   /**
    * The one place that decides which of the three sources this scope draws.
@@ -2159,6 +2241,26 @@ export function PerfBrowser({
       ),
     [scopedLeaves],
   );
+
+  /**
+   * The quote currencies this scope's numbers hold **unconverted** (FP-01).
+   *
+   * `convert` hands a value back in quote units when it has no rate, and a sum
+   * keeps the number and loses the fact. `foldLeaves` and `aggregatePnlSeries`
+   * now report which quotes that happened to; this is the two of them together
+   * — the tiles' fold and whichever chart fold ran — for the one note that
+   * discloses it.
+   */
+  const unconvertedQuotes = useMemo(
+    () =>
+      [...new Set([...totals.unconverted, ...controllerFold.unconverted, ...ownerFold.unconverted])].sort(),
+    [totals.unconverted, controllerFold.unconverted, ownerFold.unconverted],
+  );
+  // Rates on their way: what cannot be converted *yet* is withheld, not
+  // disclosed — a tile of quote units under a `$` for the length of a request
+  // is the number this whole rule exists to keep off the screen.
+  const ratesPending = ratesLoading && unconvertedQuotes.length > 0;
+  const moneyWithheld = runWithheld || ratesPending;
 
   /**
    * What this scope folds, in words.
@@ -2329,7 +2431,17 @@ export function PerfBrowser({
   // reach it (ARCH-300); what stays here is only the reading of the facts.
   // `server_online` travels with the response because Condor's route reports an
   // unreachable upstream in band rather than as an HTTP error (CORR-299).
-  const notice = chartNotice({
+  // A run whose history request *failed* still gets a curve when there are
+  // closes to draw one from, and `chartNotice` would caption that fallback as
+  // though the run had recorded nothing. The failure outranks that caption:
+  // "could not be read" and "was never recorded" are different facts (FP-10).
+  const notice = runHistoryFailed
+    ? {
+        label: "history unavailable",
+        detail:
+          "This run's performance history could not be read, so the curve is drawn from how its positions closed instead. Reload to try again.",
+      }
+    : chartNotice({
     scopeKind: scope.kind,
     population,
     runHistory,
@@ -2400,7 +2512,7 @@ export function PerfBrowser({
                     title={hint}
                     className={`flex-1 rounded px-1 py-1 text-[10px] font-medium transition-colors ${
                       grain === key
-                        ? "bg-[var(--color-primary)]/15 text-[var(--color-primary)]"
+                        ? "bg-[var(--color-primary-fill)]/15 text-[var(--color-primary)]"
                         : "text-[var(--color-text-muted)] hover:text-[var(--color-text)]"
                     }`}
                   >
@@ -2423,7 +2535,7 @@ export function PerfBrowser({
                       aria-pressed={period === key}
                       className={`flex-1 rounded px-1 py-1 text-[10px] font-medium transition-colors ${
                         period === key
-                          ? "bg-[var(--color-primary)]/15 text-[var(--color-primary)]"
+                          ? "bg-[var(--color-primary-fill)]/15 text-[var(--color-primary)]"
                           : "text-[var(--color-text-muted)] hover:text-[var(--color-text)]"
                       }`}
                     >
@@ -2519,7 +2631,7 @@ export function PerfBrowser({
                 title={`Select all — ${plural(scopeCounts.controllers, "controller")}`}
                 className={`flex w-full items-center justify-center py-3 transition-colors ${
                   atRoot
-                    ? "bg-[var(--color-primary)]/15 text-[var(--color-primary)]"
+                    ? "bg-[var(--color-primary-fill)]/15 text-[var(--color-primary)]"
                     : "text-[var(--color-text-muted)] hover:bg-[var(--color-surface-hover)]"
                 }`}
               >
@@ -2540,7 +2652,7 @@ export function PerfBrowser({
                   title="Report on everything in scope, combined"
                   className={`ml-auto flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] transition-colors ${
                     atRoot
-                      ? "border-[var(--color-primary)] bg-[var(--color-primary)]/15 font-semibold text-[var(--color-primary)]"
+                      ? "border-[var(--color-primary)] bg-[var(--color-primary-fill)]/15 font-semibold text-[var(--color-primary)]"
                       : "border-[var(--color-border)] text-[var(--color-text-muted)] hover:border-[var(--color-primary)]/50 hover:text-[var(--color-text)]"
                   }`}
                 >
@@ -2560,6 +2672,7 @@ export function PerfBrowser({
             onToggleOpen={toggleOpen}
             cv={cv}
             currencySymbol={currencySymbol}
+            ratesLoading={ratesLoading}
             now={now}
             compact={isCompact}
             renderAction={isCompact ? undefined : renderBotAction}
@@ -2640,7 +2753,7 @@ export function PerfBrowser({
                       {activeCtrl.controller_id}
                     </span>
                   )}
-                  <UnpricedNote leaves={unpricedLeaves} />
+                  <UnpricedNote leaves={unpricedLeaves} quotes={unconvertedQuotes} loading={ratesPending} />
                 </div>
                 {activeCtrl.connector && (
                   <span className="shrink-0 rounded bg-[var(--color-surface)] px-2 py-0.5 text-xs text-[var(--color-text-muted)] border border-[var(--color-border)]/50">
@@ -2679,7 +2792,7 @@ export function PerfBrowser({
                       .filter(Boolean)
                       .join(" · ")}
                   </span>
-                  <UnpricedNote leaves={unpricedLeaves} />
+                  <UnpricedNote leaves={unpricedLeaves} quotes={unconvertedQuotes} loading={ratesPending} />
                 </div>
                 <span className="shrink-0 rounded bg-[var(--color-surface)] px-2 py-0.5 text-xs text-[var(--color-text-muted)] border border-[var(--color-border)]/50">
                   {activeRun.deployment_status}
@@ -2729,10 +2842,10 @@ export function PerfBrowser({
                 botName={scopeBotName ?? undefined}
               >
                 <span className="block truncate text-[10px] text-[var(--color-text-muted)]">
-                  {plural(scopedLeaves.length, scopeNoun)} aggregated
+                  {plural(scopedLeaves.length, scopeNoun)}
                   {filtersActive && " · filtered"}
                 </span>
-                <UnpricedNote leaves={unpricedLeaves} />
+                <UnpricedNote leaves={unpricedLeaves} quotes={unconvertedQuotes} loading={ratesPending} />
               </AgentScopeHeader>
             ) : (
               // Every other scope — the whole fleet, one live bot's share of
@@ -2751,15 +2864,15 @@ export function PerfBrowser({
                       : scope.kind !== "fleet"
                         ? scope.label
                         : population === "running"
-                          ? "All controllers combined"
+                          ? "Your bots"
                           : "Everything that has finished"}
                   </span>
                 </h2>
                 <span className="text-[10px] text-[var(--color-text-muted)] block truncate">
-                  {plural(scopedLeaves.length, scopeNoun)} aggregated
+                  {plural(scopedLeaves.length, scopeNoun)}
                   {filtersActive && " · filtered"}
                 </span>
-                <UnpricedNote leaves={unpricedLeaves} />
+                <UnpricedNote leaves={unpricedLeaves} quotes={unconvertedQuotes} loading={ratesPending} />
               </div>
             )}
           </div>
@@ -2770,7 +2883,7 @@ export function PerfBrowser({
                 and this one arrived in a link rather than being ticked. */}
             {runNum !== null && (
               <span
-                className="flex shrink-0 items-center gap-1 rounded-full border border-[var(--color-primary)]/40 bg-[var(--color-primary)]/10 px-2 py-0.5 text-[10px] font-medium text-[var(--color-primary)]"
+                className="flex shrink-0 items-center gap-1 rounded-full border border-[var(--color-primary)]/40 bg-[var(--color-primary-fill)]/10 px-2 py-0.5 text-[10px] font-medium text-[var(--color-primary)]"
                 title={
                   owner
                     ? `Only the bots, controllers and executors run ${runNum} deployed`
@@ -2821,7 +2934,7 @@ export function PerfBrowser({
             {scope.kind === "fleet" && (
               <button
                 onClick={() => setShowDeploy(true)}
-                className="flex items-center gap-1.5 rounded px-3 py-1.5 text-xs font-medium text-[var(--color-primary)] transition-colors hover:bg-[var(--color-primary)]/10"
+                className="flex items-center gap-1.5 rounded px-3 py-1.5 text-xs font-medium text-[var(--color-primary)] transition-colors hover:bg-[var(--color-primary-fill)]/10"
                 title="Deploy a new bot"
               >
                 <Rocket className="h-3.5 w-3.5" />
@@ -2878,7 +2991,7 @@ export function PerfBrowser({
                   onClick={() => setDrawer((d) => (d === "logs" ? null : "logs"))}
                   className={`flex items-center gap-1.5 rounded px-3 py-1.5 text-xs font-medium transition-colors ${
                     openDrawer === "logs"
-                      ? "bg-[var(--color-primary)]/15 text-[var(--color-primary)]"
+                      ? "bg-[var(--color-primary-fill)]/15 text-[var(--color-primary)]"
                       : "text-[var(--color-text-muted)] hover:bg-[var(--color-surface-hover)]"
                   }`}
                   title={openDrawer === "logs" ? "Hide logs" : "Show logs"}
@@ -2905,7 +3018,7 @@ export function PerfBrowser({
               onClick={() => setDrawer((d) => (d === "diagnostics" ? null : "diagnostics"))}
               className={`flex items-center gap-1.5 rounded px-3 py-1.5 text-xs font-medium transition-colors ${
                 openDrawer === "diagnostics"
-                  ? "bg-[var(--color-primary)]/15 text-[var(--color-primary)]"
+                  ? "bg-[var(--color-primary-fill)]/15 text-[var(--color-primary)]"
                   : "text-[var(--color-text-muted)] hover:bg-[var(--color-surface-hover)]"
               }`}
               title={
@@ -2929,7 +3042,7 @@ export function PerfBrowser({
             {activeRun?.archive_db_path && (
               <button
                 onClick={() => setOpenArchive(activeRun)}
-                className="flex items-center gap-1.5 rounded px-3 py-1.5 text-xs font-medium text-[var(--color-primary)] transition-colors hover:bg-[var(--color-primary)]/10"
+                className="flex items-center gap-1.5 rounded px-3 py-1.5 text-xs font-medium text-[var(--color-primary)] transition-colors hover:bg-[var(--color-primary-fill)]/10"
                 title="Open this run's archived database"
               >
                 <Database className="h-3.5 w-3.5" />
@@ -2995,7 +3108,7 @@ export function PerfBrowser({
                     }
                     className={`rounded px-2 py-1 text-[10px] font-medium transition-colors ${
                       execChart === mode
-                        ? "bg-[var(--color-primary)]/15 text-[var(--color-primary)]"
+                        ? "bg-[var(--color-primary-fill)]/15 text-[var(--color-primary)]"
                         : "text-[var(--color-text-muted)] hover:text-[var(--color-text)]"
                     }`}
                   >
@@ -3036,7 +3149,7 @@ export function PerfBrowser({
                 onClick={() => setDrawer((d) => (d === "config" ? null : "config"))}
                 className={`flex items-center gap-1.5 rounded px-3 py-1.5 text-xs font-medium transition-colors ${
                   openDrawer === "config"
-                    ? "bg-[var(--color-primary)]/15 text-[var(--color-primary)]"
+                    ? "bg-[var(--color-primary-fill)]/15 text-[var(--color-primary)]"
                     : "text-[var(--color-text-muted)] hover:bg-[var(--color-surface-hover)]"
                 }`}
                 title={openDrawer === "config" ? "Hide config" : "Show config"}
@@ -3113,13 +3226,13 @@ export function PerfBrowser({
               <div className="shrink-0 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-4 py-3">
                 <p className="text-sm font-medium">No bots running</p>
                 <p className="mt-1 text-xs text-[var(--color-text-muted)]">
-                  Nothing is deployed on this server and no executor is open, so the figures below
-                  are an absence rather than a result. What has already run is under Terminated.
+                  Nothing is deployed on this server and no executor is open. Deploy a bot to start
+                  trading; what has already run is under Terminated.
                 </p>
                 {scope.kind === "fleet" && (
                   <button
                     onClick={() => setShowDeploy(true)}
-                    className="mt-3 flex items-center gap-1.5 rounded border border-[var(--color-primary)]/40 px-3 py-1.5 text-xs font-medium text-[var(--color-primary)] transition-colors hover:bg-[var(--color-primary)]/10"
+                    className="mt-3 flex items-center gap-1.5 rounded border border-[var(--color-primary)]/40 px-3 py-1.5 text-xs font-medium text-[var(--color-primary)] transition-colors hover:bg-[var(--color-primary-fill)]/10"
                     title="Deploy a new bot"
                   >
                     <Rocket className="h-3.5 w-3.5" />
@@ -3128,8 +3241,14 @@ export function PerfBrowser({
                 )}
               </div>
             ) : null}
-            {/* Headline numbers first: the chart below is the shape of these. */}
-            <div className="shrink-0 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-4 py-3">
+            {/* Headline numbers first: the chart below is the shape of these.
+                With nothing running at fleet scope the tiles and the chart are
+                a wall of $0.00 under the empty card (UX review), so both are
+                hidden — not unmounted: the chart box's size observer attaches
+                once, on mount, and has to be there when the first bot lands. */}
+            <div
+              className={`shrink-0 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-4 py-3 ${hideEmptyFigures ? "hidden" : ""}`}
+            >
               {/* A fixed set of tiles, not a set that depends on what the scope
                   happens to have. Two reasons. The strip's height decides the
                   chart's, so tiles coming and going would resize the chart as
@@ -3147,13 +3266,13 @@ export function PerfBrowser({
               <div className="grid grid-cols-[repeat(auto-fit,minmax(104px,1fr))] gap-4">
                 <Kpi
                   label="Net PnL"
-                  value={runWithheld ? "—" : formatCurrencyPnl(totals.net, currencySymbol)}
-                  color={runWithheld ? undefined : pnlColor(totals.net)}
+                  value={moneyWithheld ? "—" : formatCurrencyPnl(totals.net, currencySymbol)}
+                  color={moneyWithheld ? undefined : pnlColor(totals.net)}
                   // The return % is per-leaf — each is measured against its own
                   // notional — so it rides along only where it means something.
                   // Summing or averaging them across a fold would report a
                   // return nobody earned.
-                  sub={runWithheld ? undefined : [
+                  sub={moneyWithheld ? undefined : [
                     perHour(totals.net, formatCurrencyPnl),
                     totals.returnPct !== undefined
                       ? `${totals.returnPct >= 0 ? "+" : ""}${totals.returnPct.toFixed(2)}%`
@@ -3164,19 +3283,19 @@ export function PerfBrowser({
                 />
                 <Kpi
                   label="Realized"
-                  value={runWithheld ? "—" : formatCurrencyPnl(totals.realized, currencySymbol)}
-                  color={runWithheld ? undefined : pnlColor(totals.realized)}
-                  sub={runWithheld ? undefined : perHour(totals.realized, formatCurrencyPnl)}
+                  value={moneyWithheld ? "—" : formatCurrencyPnl(totals.realized, currencySymbol)}
+                  color={moneyWithheld ? undefined : pnlColor(totals.realized)}
+                  sub={moneyWithheld ? undefined : perHour(totals.realized, formatCurrencyPnl)}
                 />
                 <Kpi
                   label="Unrealized"
-                  value={runWithheld ? "—" : formatCurrencyPnl(totals.unrealized, currencySymbol)}
-                  color={runWithheld ? undefined : pnlColor(totals.unrealized)}
+                  value={moneyWithheld ? "—" : formatCurrencyPnl(totals.unrealized, currencySymbol)}
+                  color={moneyWithheld ? undefined : pnlColor(totals.unrealized)}
                   // What the unrealized figure is *of*: with no open position
                   // there is nothing for it to be, and a stale non-zero reading
                   // beside "no open positions" is worth seeing.
                   sub={
-                    runWithheld
+                    moneyWithheld
                       ? undefined
                       : totals.positions === 0
                       ? "no open positions"
@@ -3205,13 +3324,13 @@ export function PerfBrowser({
                 />
                 <Kpi
                   label="Volume"
-                  value={runWithheld ? "—" : formatCurrencyVolume(totals.volume, currencySymbol)}
-                  sub={runWithheld ? undefined : perHour(totals.volume, formatCurrencyVolume)}
+                  value={moneyWithheld ? "—" : formatCurrencyVolume(totals.volume, currencySymbol)}
+                  sub={moneyWithheld ? undefined : perHour(totals.volume, formatCurrencyVolume)}
                 />
                 <Kpi
                   label="Fees"
                   value={
-                    !runWithheld && totals.fees > 0 ? formatCurrencyVolume(totals.fees, currencySymbol) : "—"
+                    !moneyWithheld && totals.fees > 0 ? formatCurrencyVolume(totals.fees, currencySymbol) : "—"
                   }
                   // A floor and not a total: `leafFromController` hardcodes
                   // `fees: 0` because the controllers payload reports no fee
@@ -3223,7 +3342,7 @@ export function PerfBrowser({
                   // What the fees ate: the share of gross the venue took, which
                   // is the thing an absolute fee total cannot say on its own.
                   sub={
-                    !runWithheld && totals.fees > 0 && totals.net + totals.fees !== 0
+                    !moneyWithheld && totals.fees > 0 && totals.net + totals.fees !== 0
                       ? `${((totals.fees / Math.abs(totals.net + totals.fees)) * 100).toFixed(1)}% of gross`
                       : undefined
                   }
@@ -3231,7 +3350,7 @@ export function PerfBrowser({
                 <Kpi
                   label="Capital"
                   value={
-                    !runWithheld && totals.capital > 0
+                    !moneyWithheld && totals.capital > 0
                       ? formatCurrencyVolume(totals.capital, currencySymbol)
                       : "—"
                   }
@@ -3239,7 +3358,7 @@ export function PerfBrowser({
                   // capital is working is the thing the two numbers beside it
                   // do not already say, and the count is on the Runtime tile.
                   sub={
-                    !runWithheld && totals.capital > 0
+                    !moneyWithheld && totals.capital > 0
                       ? `${(totals.volume / totals.capital).toFixed(1)}x turnover`
                       : undefined
                   }
@@ -3313,7 +3432,7 @@ export function PerfBrowser({
                 it clips itself instead of covering its neighbour. */}
             <div
               ref={chartRef}
-              className="relative flex-1 overflow-hidden"
+              className={`relative flex-1 overflow-hidden ${hideEmptyFigures ? "hidden" : ""}`}
               style={{ minHeight: MIN_CHART_PX + CHART_CHROME_PX }}
             >
               <div className="absolute inset-0">
@@ -3395,6 +3514,15 @@ export function PerfBrowser({
                     <Loader2 className="h-4 w-4 animate-spin text-[var(--color-text-muted)]" />
                     <p className="text-xs text-[var(--color-text-muted)]">Reading this run's history…</p>
                   </div>
+                ) : runHistoryFailed ? (
+                  // The run's history could not be read — which is not the run
+                  // having none. Said, with the way to ask again (FP-10).
+                  <ChartState
+                    kind="error"
+                    message="Could not read this run's performance history"
+                    onRetry={() => void refetchRunHistory()}
+                    className="rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)]"
+                  />
                 ) : (
                   <div className="flex h-full items-center justify-center rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-6">
                     <p className="max-w-sm text-center text-xs text-[var(--color-text-muted)]">
@@ -3468,8 +3596,8 @@ export function PerfBrowser({
                     <ExecutorRows
                       executors={scopedExecutors}
                       stop={stop}
-                      selectedId={detail?.id ?? null}
-                      onSelect={setDetail}
+                      selectedId={detailId}
+                      onSelect={selectDetail}
                       rateFormatPnl={rateFormatPnl}
                       rateFormatValue={rateFormatValue}
                       rateFormatDetailed={rateFormatDetailed}
@@ -3548,13 +3676,14 @@ export function PerfBrowser({
 
       {/* The executor detail panel, in the same slot the config and logs
           drawers use: a scope-owned column, closed until a row is clicked. */}
-      {detail && (
-        <DetailPanel
-          executor={detail}
+      {detailId && (
+        <LiveDetailPanel
+          executorId={detailId}
+          executors={detailExecutors}
           server={server}
-          onClose={() => setDetail(null)}
+          onClose={() => setDetailId(null)}
           onStop={(id) => stop.request([id])}
-          stopping={stop.stoppingIds.has(detail.id)}
+          stopping={stop.stoppingIds.has(detailId)}
           rateFormatPnl={rateFormatPnl}
           rateFormatValue={rateFormatValue}
           rateFormatDetailed={rateFormatDetailed}

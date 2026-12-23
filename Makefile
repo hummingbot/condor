@@ -6,7 +6,7 @@ export PATH := $(HOME)/.local/bin:$(HOME)/.cargo/bin:$(PATH)
 # "Entering/Leaving directory" line around every sub-invocation.
 MAKEFLAGS += --no-print-directory
 
-.PHONY: help setup install run run-fg stop restart logs status check-stopped test lint build-frontend setup-chrome setup-worktree pick-model doctor live-backend refresh-codex
+.PHONY: help setup install run run-fg stop restart logs status check-stopped test lint build-frontend setup-chrome pick-model doctor live-backend refresh-codex
 
 # tmux session Condor runs in
 SESSION := condor
@@ -79,12 +79,6 @@ install: setup
 setup-chrome:
 	@echo "Setting up Chrome for chart rendering..."
 	@uv run python -m condor.setup_chrome || true
-
-# Writes config.yml for a worktree that has none, so a preview boots without
-# the owner filling in localhost / admin / admin by hand. No-ops when
-# config.yml already exists (never overwrites one, e.g. the main checkout's).
-setup-worktree:
-	@uv run python scripts/seed_worktree_config.py
 
 # AGENT=slug[.loop] also runs that agent's trading preflight (FEAT-139).
 doctor:
@@ -177,7 +171,7 @@ run: check-stopped build-frontend
 	@echo "  make logs - attach (detach: Ctrl+B then D)"
 	@echo "  make stop - stop Condor"
 
-run-fg: build-frontend
+run-fg: check-stopped build-frontend
 	uv run python main.py
 
 logs:
@@ -190,14 +184,29 @@ status:
 		echo "Condor is not running."; \
 	fi
 
+# Ctrl-C asks for a clean shutdown: the dashboard drains, agent sessions and
+# trading engines stop, state is flushed. That takes longer than the 10 seconds
+# this used to allow, and killing the session part-way skips the flushes and
+# orphans agent subprocesses. So wait STOP_WAIT seconds, say so, and kill only
+# after that. An engine in an emergency wind-down can need minutes more:
+# `make stop STOP_WAIT=900`.
+STOP_WAIT ?= 90
+
 stop:
 	@if tmux has-session -t $(SESSION) 2>/dev/null; then \
 		tmux send-keys -t $(SESSION) C-c; \
-		for i in $$(seq 1 20); do \
+		echo "Stopping Condor (waiting up to $(STOP_WAIT)s for a clean shutdown)..."; \
+		for i in $$(seq 1 $(STOP_WAIT)); do \
 			tmux has-session -t $(SESSION) 2>/dev/null || break; \
-			sleep 0.5; \
+			[ "$$(tmux list-panes -t $(SESSION) -F '#{pane_dead}' 2>/dev/null | head -1)" = "1" ] && break; \
+			sleep 1; \
 		done; \
-		tmux kill-session -t $(SESSION) 2>/dev/null || true; \
+		if tmux has-session -t $(SESSION) 2>/dev/null; then \
+			if [ "$$(tmux list-panes -t $(SESSION) -F '#{pane_dead}' 2>/dev/null | head -1)" != "1" ]; then \
+				echo "Condor did not exit within $(STOP_WAIT)s; killing the session."; \
+			fi; \
+			tmux kill-session -t $(SESSION) 2>/dev/null || true; \
+		fi; \
 		echo "Condor stopped."; \
 	else \
 		echo "Condor is not running."; \
