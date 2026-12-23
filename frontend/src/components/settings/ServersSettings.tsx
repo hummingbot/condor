@@ -10,7 +10,7 @@ import { useSearchParams } from "react-router-dom";
 
 import { InlineConfirm } from "@/components/ui/InlineConfirm";
 import { useIsAdmin } from "@/hooks/useIsAdmin";
-import { useServer } from "@/hooks/useServer";
+import { fallbackServer, useServer } from "@/hooks/useServer";
 import { type ServerInfo, api } from "@/lib/api";
 
 interface ServerForm {
@@ -74,7 +74,16 @@ export function ServersSettings() {
 
   const deleteMut = useMutation({
     mutationFn: (name: string) => api.deleteServer(name),
-    onSuccess: () => { invalidate(); setConfirmDelete(null); },
+    onSuccess: (_data, name) => {
+      // Deleting the server this browser is on must move the selection with
+      // it: left alone, every page keeps querying a name that no longer
+      // exists (FU-09). Picked from the list as it stood, minus the one gone.
+      if (name === activeServer) {
+        setServer(fallbackServer(servers.filter((s) => s.name !== name)));
+      }
+      invalidate();
+      setConfirmDelete(null);
+    },
   });
 
   // Setting the default is two things at once, because the button reads as one:
@@ -126,7 +135,7 @@ export function ServersSettings() {
         {!adding && (
           <button
             onClick={() => { setAdding(true); setEditing(null); setForm(EMPTY_FORM); }}
-            className="flex items-center gap-1.5 rounded-md bg-[var(--color-primary)] px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-[var(--color-primary)]/80"
+            className="flex items-center gap-1.5 rounded-md bg-[var(--color-primary-fill)] px-3 py-1.5 text-xs font-medium text-[var(--on-primary)] transition-colors hover:bg-[var(--color-primary-fill)]/80"
           >
             <Plus className="h-3.5 w-3.5" /> Add Server
           </button>
@@ -196,7 +205,7 @@ export function ServersSettings() {
             <button
               type="submit"
               disabled={addMut.isPending || updateMut.isPending || (!editing && !form.name)}
-              className="flex items-center gap-1.5 rounded-md bg-[var(--color-primary)] px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-[var(--color-primary)]/80 disabled:opacity-50"
+              className="flex items-center gap-1.5 rounded-md bg-[var(--color-primary-fill)] px-3 py-1.5 text-xs font-medium text-[var(--on-primary)] transition-colors hover:bg-[var(--color-primary-fill)]/80 disabled:opacity-50"
             >
               {(addMut.isPending || updateMut.isPending) && <Loader2 className="h-3 w-3 animate-spin" />}
               {editing ? "Save" : "Add"}
