@@ -425,6 +425,24 @@ def core_rules_section(agent_slug: str | None = None) -> str:
     return f"{CORE_RULES_HEADER}\n{rules}" if rules else ""
 
 
+def build_wake_section(wake_reasons: list[str] | None, tick_trigger: str) -> str:
+    """Why this tick started early, or the alerts rung since the last one.
+
+    ``""`` when nothing rang. An early tick says so; a regular tick that carries
+    rings the rate limits deferred lists them as alerts instead, so the model
+    never reads a deferred alert as the reason it woke.
+    """
+    if not wake_reasons:
+        return ""
+    if tick_trigger == "early":
+        header = "[WOKEN EARLY]\nThis tick started before its schedule because:"
+    else:
+        header = "[ALERTS SINCE LAST TICK]\nThese arrived since your last tick:"
+    lines = [header, *(f"- {reason}" for reason in wake_reasons)]
+    lines.append("Check these first, then continue your normal tick.")
+    return "\n".join(lines)
+
+
 def build_tick_prompt(
     agent: Agent,
     strategy: Strategy,
@@ -444,6 +462,8 @@ def build_tick_prompt(
     canvas_nudge: str = "",
     loop_state: dict[str, Any] | None = None,
     refusals: list[dict[str, Any]] | None = None,
+    wake_reasons: list[str] | None = None,
+    tick_trigger: str = "schedule",
 ) -> str:
     """Build the full prompt for one agent tick.
 
@@ -520,6 +540,10 @@ def build_tick_prompt(
         if not is_dry_run and not is_controller_mode:
             tick_info += f'\nPass controller_id="{agent_id}" to every create_*_executor call — it is what attributes the position to this session.'
     sections.append(tick_info)
+
+    wake_section = build_wake_section(wake_reasons, tick_trigger)
+    if wake_section:
+        sections.append(wake_section)
 
     # Run-once mode note
     if execution_mode == "run_once":

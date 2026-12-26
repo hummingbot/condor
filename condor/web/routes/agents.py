@@ -4417,6 +4417,32 @@ async def resume_strategy(
     return {"resumed": True}
 
 
+#: The reason a dashboard "Tick now" shows the model.
+TICK_NOW_REASON = "manual: Tick now from the dashboard"
+
+
+@router.post("/{slug}/strategies/{sslug}/tick-now")
+async def tick_now(
+    slug: str,
+    sslug: str,
+    agent_id: str | None = None,
+    user: WebUser = Depends(get_current_user),
+):
+    """Ask a running strategy to tick before its schedule
+
+    The same ownership rule as pause/resume, and the same limits as any other
+    early tick (minimum gap, hourly cap), so the button cannot bypass them.
+    Returns each instance's answer: ``accepted``, or why it was ignored.
+    """
+    engines = _target_engines(slug, sslug, agent_id, user, running_only=True)
+    return {
+        "results": {
+            engine.agent_id: engine.request_early_tick(TICK_NOW_REASON)
+            for engine in engines
+        }
+    }
+
+
 @router.post("/{slug}/strategies/{sslug}/restart-on-boot")
 async def set_restart_on_boot(
     slug: str,
