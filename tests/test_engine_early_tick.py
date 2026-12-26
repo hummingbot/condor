@@ -201,6 +201,76 @@ def test_a_ring_during_a_tick_runs_the_next_tick_right_after(tmp_path, monkeypat
     assert ticks[1][1] == "early"
 
 
+def _prompt_building_ticks(engine, monkeypatch, during_prep=None, after_prompt=None):
+    """A ``_tick`` that builds the real prompt, as a tick does, and records
+    (start time, trigger, reasons the prompt showed). ``during_prep`` and
+    ``after_prompt`` are called with the tick count before and after it."""
+    ticks: list[tuple[float, str, list[str]]] = []
+
+    async def fake_tick():
+        engine._last_tick_at = time.time()
+        n = len(ticks) + 1
+        if during_prep:
+            during_prep(n)
+        engine._build_prompt({}, RiskState(), 0)
+        ticks.append(
+            (time.monotonic(), engine._tick_trigger, engine._tick_wake_reasons)
+        )
+        if after_prompt:
+            after_prompt(n)
+
+    monkeypatch.setattr(engine, "_tick", fake_tick)
+    return ticks
+
+
+def test_a_ring_during_tick_prep_is_delivered_without_an_extra_tick(
+    tmp_path, monkeypatch
+):
+    engine = _engine(tmp_path, monkeypatch, min_early_tick_gap_sec=0.1)
+
+    def during_prep(n):
+        if n == 2:
+            engine.request_early_tick("arrived while the tick was being prepared")
+
+    ticks = _prompt_building_ticks(engine, monkeypatch, during_prep=during_prep)
+
+    async def scenario():
+        engine._running = True
+        task = asyncio.create_task(engine._run_ticks(3600, "loop"))
+        await _until(lambda: len(ticks) == 1)
+        engine.request_early_tick("first")
+        await _until(lambda: len(ticks) == 2)
+        await asyncio.sleep(0.5)
+        assert (
+            len(ticks) == 2
+        ), "no reasonless early tick after the one that delivered it"
+        assert engine._early_limiter.used_last_hour(time.time()) == 1
+        await _stop(engine, task)
+
+    _run(scenario())
+    assert any("being prepared" in r for r in ticks[1][2])
+
+
+def test_a_ring_after_the_prompt_still_gets_its_own_early_tick(tmp_path, monkeypatch):
+    engine = _engine(tmp_path, monkeypatch, min_early_tick_gap_sec=0.1)
+
+    def after_prompt(n):
+        if n == 1:
+            engine.request_early_tick("arrived after the prompt was built")
+
+    ticks = _prompt_building_ticks(engine, monkeypatch, after_prompt=after_prompt)
+
+    async def scenario():
+        engine._running = True
+        task = asyncio.create_task(engine._run_ticks(3600, "loop"))
+        await _until(lambda: len(ticks) == 2)
+        await _stop(engine, task)
+
+    _run(scenario())
+    assert ticks[1][1] == "early"
+    assert any("after the prompt" in r for r in ticks[1][2])
+
+
 def test_a_stop_during_the_wait_ends_the_loop_promptly(tmp_path, monkeypatch):
     engine = _engine(tmp_path, monkeypatch)
     ticks = _record_ticks(engine, monkeypatch)

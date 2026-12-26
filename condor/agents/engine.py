@@ -916,6 +916,8 @@ class TickEngine:
             self._wake.clear()
             if self._paused or not self._running or self._shutting_down:
                 continue
+            if not self._wake_reasons:
+                continue  # already delivered by the tick that just ran
             now = time.time()
             allowed = self._early_limiter.earliest_allowed(now, self._last_tick_at)
             if allowed is None:
@@ -1431,6 +1433,9 @@ class TickEngine:
         # Taken here, not when the tick starts: a tick that ends before its
         # prompt (a risk block, a shutdown) leaves them for the next one.
         self._tick_wake_reasons, self._wake_reasons = self._wake_reasons, []
+        # Those reasons are what rang the bell, and this tick delivers them: a
+        # ring left over from tick prep or the gap sleep must not start another.
+        self._wake.clear()
 
         return build_tick_prompt(
             agent=self.agent,
