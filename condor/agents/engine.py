@@ -893,7 +893,7 @@ class TickEngine:
         log.info("TickEngine %s: early tick requested: %s", self.agent_id, text)
         return "accepted"
 
-    async def _sleep_until_next_tick(self, freq: float) -> None:
+    async def _sleep_until_next_tick(self, freq: float) -> str:
         """Sleep until the next tick: the schedule, or an earlier allowed ring.
 
         Replaces the plain ``asyncio.sleep(freq)``. A ring that arrived while a
@@ -901,18 +901,21 @@ class TickEngine:
         minimum gap decides when the next tick starts. A ring refused by the
         hourly cap, or that the gap would push past the regular tick, keeps its
         reason for the regular tick. Cancellation (a stop) propagates as before.
+
+        Returns what starts the next tick, ``"schedule"`` or ``"early"``. The
+        caller records it, so status keeps showing the last tick's trigger
+        while this sleeps.
         """
-        self._tick_trigger = "schedule"
         deadline = time.monotonic() + freq
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                return
+                return "schedule"
             try:
                 async with asyncio.timeout(remaining):
                     await self._wake.wait()
             except TimeoutError:
-                return
+                return "schedule"
             self._wake.clear()
             if self._paused or not self._running or self._shutting_down:
                 continue
@@ -930,8 +933,7 @@ class TickEngine:
                 if self._paused or not self._running or self._shutting_down:
                     continue
             self._early_limiter.record_early_start(time.time())
-            self._tick_trigger = "early"
-            return
+            return "early"
 
     @property
     def is_running(self) -> bool:
@@ -1090,7 +1092,7 @@ class TickEngine:
                     return
 
             try:
-                await self._sleep_until_next_tick(freq)
+                self._tick_trigger = await self._sleep_until_next_tick(freq)
             except asyncio.CancelledError:
                 break
 

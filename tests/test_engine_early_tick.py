@@ -271,6 +271,26 @@ def test_a_ring_after_the_prompt_still_gets_its_own_early_tick(tmp_path, monkeyp
     assert any("after the prompt" in r for r in ticks[1][2])
 
 
+def test_status_keeps_the_early_label_until_the_next_tick_starts(tmp_path, monkeypatch):
+    engine = _engine(tmp_path, monkeypatch, min_early_tick_gap_sec=0.1)
+    ticks = _record_ticks(engine, monkeypatch)
+
+    async def scenario():
+        engine._running = True
+        task = asyncio.create_task(engine._run_ticks(1.0, "loop"))
+        await _until(lambda: len(ticks) == 1)
+        engine.request_early_tick("manual: Tick now from the dashboard")
+        await _until(lambda: len(ticks) == 2)
+        await asyncio.sleep(0.2)  # sleeping toward the scheduled tick
+        assert engine_module._early_tick_info(engine)["last_tick_trigger"] == "early"
+        await _until(lambda: len(ticks) == 3)
+        assert engine_module._early_tick_info(engine)["last_tick_trigger"] == "schedule"
+        await _stop(engine, task)
+
+    _run(scenario())
+    assert [t[1] for t in ticks] == ["schedule", "early", "schedule"]
+
+
 def test_a_stop_during_the_wait_ends_the_loop_promptly(tmp_path, monkeypatch):
     engine = _engine(tmp_path, monkeypatch)
     ticks = _record_ticks(engine, monkeypatch)
